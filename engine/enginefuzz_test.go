@@ -119,12 +119,6 @@ func validateExpr(expr parser.Expr, testType testType) bool {
 						return errors.New("error")
 					}
 				}
-			case "timestamp":
-				if testType == testTypeNativeHistogram {
-					// TODO(johrry): Remove after merging https://github.com/thanos-io/promql-engine/pull/598
-					valid = false
-					return errors.New("error")
-				}
 			}
 		}
 		return nil
