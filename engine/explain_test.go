@@ -15,8 +15,10 @@ import (
 
 	"github.com/thanos-io/promql-engine/api"
 	"github.com/thanos-io/promql-engine/engine"
+	"github.com/thanos-io/promql-engine/execution/telemetry"
 	"github.com/thanos-io/promql-engine/internal/teststorage"
 	"github.com/thanos-io/promql-engine/logicalplan"
+	"github.com/thanos-io/promql-engine/query"
 
 	"github.com/efficientgo/core/testutil"
 	"github.com/prometheus/prometheus/model/labels"
@@ -618,4 +620,36 @@ func TestAnalyzeStepInvariantOutsideSubqueryUsesQuerySteps(t *testing.T) {
 		node := analyzeRangeQuery(t, storage, query, perStep)
 		testutil.Equals(t, []int64{16, 11}, stepInvariantTotals(node))
 	}
+}
+
+type testStringer string
+
+func (s testStringer) String() string { return string(s) }
+
+func TestAnalyzePerStepWithLongerChildDoesNotPanic(t *testing.T) {
+	t.Parallel()
+
+	newNode := func(name string, steps int, children ...*engine.AnalyzeOutputNode) *engine.AnalyzeOutputNode {
+		opts := &query.Options{
+			Start:              time.Unix(0, 0),
+			End:                time.Unix(int64(steps-1)*60, 0),
+			Step:               time.Minute,
+			EnablePerStepStats: true,
+			EnableAnalysis:     true,
+		}
+		tm := telemetry.NewTrackedTelemetry(testStringer(name), opts, &logicalplan.VectorSelector{})
+		return &engine.AnalyzeOutputNode{OperatorTelemetry: tm, Children: children}
+	}
+
+	// The child was created with more steps than its parent, so its per-step slice is longer.
+	child := newNode("child", 5)
+	for i := range child.OperatorTelemetry.Samples().TotalSamplesPerStep {
+		child.OperatorTelemetry.Samples().TotalSamplesPerStep[i] = 1
+	}
+	parent := newNode("parent", 2, child)
+	testutil.Equals(t, 5, len(child.OperatorTelemetry.Samples().TotalSamplesPerStep))
+	testutil.Equals(t, 2, len(parent.OperatorTelemetry.Samples().TotalSamplesPerStep))
+
+	// Only the steps the parent has are aggregated.
+	testutil.Equals(t, []int64{1, 1}, parent.TotalSamplesPerStep())
 }

@@ -47,11 +47,11 @@ func NewSubqueryTelemetry(operator fmt.Stringer, opts *query.Options) OperatorTe
 	return NewNoopTelemetry(operator)
 }
 
-func NewStepInvariantTelemetry(operator fmt.Stringer, opts *query.Options) OperatorTelemetry {
+func NewStepInvariantTelemetry(operator fmt.Stringer, opts *query.Options, repeats int) OperatorTelemetry {
 	if opts.EnableAnalysis {
 		return &stepInvariantTelemetry{
 			TrackedTelemetry: NewTrackedTelemetry(operator, opts, &logicalplan.StepInvariantExpr{}),
-			totalSteps:       opts.TotalSteps(),
+			totalSteps:       repeats,
 		}
 	}
 	return NewNoopTelemetry(operator)

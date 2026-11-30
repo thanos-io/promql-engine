@@ -100,8 +100,9 @@ func (a *AnalyzeOutputNode) aggregatePerStep() {
 					a.totalSamplesPerStep[i] += childSamples
 				}
 			default:
-				for i, s := range child.TotalSamplesPerStep() {
-					a.totalSamplesPerStep[i] += s
+				childPerStep := child.TotalSamplesPerStep()
+				for i := range min(len(a.totalSamplesPerStep), len(childPerStep)) {
+					a.totalSamplesPerStep[i] += childPerStep[i]
 				}
 			}
 		}
@@ -158,5 +159,5 @@ func stepsOf(node *AnalyzeOutputNode) int64 {
 	if sc, ok := tm.(telemetry.StepCounter); ok {
 		return int64(sc.TotalSteps())
 	}
-	return int64(len(node.totalSamplesPerStep))
+	return 1
 }
