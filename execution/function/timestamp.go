@@ -76,7 +76,7 @@ func (o *timestampOperator) Next(ctx context.Context, buf []model.StepVector) (i
 	}
 	for i := range n {
 		vector := &buf[i]
-		value := float64(vector.T / 1000)
+		value := float64(vector.T) / 1000
 		for j := range vector.Samples {
 			vector.Samples[j] = value
 		}

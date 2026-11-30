@@ -2525,6 +2525,17 @@ or
 			end:   time.UnixMilli(300000),
 			step:  15 * time.Second,
 		},
+		{
+			name: "timestamp with sub-second steps",
+			load: `load 30s
+			    http_requests_total{pod="nginx-1"} 1+1x10
+			    http_request_duration_seconds{pod="nginx-2"} {{schema:0 count:3 sum:14.00 buckets:[1 2]}}x10`,
+			query:         `timestamp(-{__name__=~"http_request.*"})`,
+			expectSuccess: true,
+			start:         time.UnixMilli(60500),
+			end:           time.UnixMilli(120500),
+			step:          1500 * time.Millisecond,
+		},
 	}
 
 	disableOptimizerOpts := []bool{true, false}
