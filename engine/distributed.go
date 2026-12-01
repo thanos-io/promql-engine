@@ -146,12 +146,12 @@ func (l DistributedEngine) MakeRangeQuery(ctx context.Context, q storage.Queryab
 }
 
 func (l DistributedEngine) queryOpts(opts promql.QueryOpts, endpoints api.RemoteEndpoints) (*QueryOpts, error) {
-	if l.engine.enableStartTimestamps {
-		return nil, errors.Wrap(parse.ErrNotImplemented, "start timestamps with distributed execution")
-	}
 	qOpts, err := fromPromQLOpts(opts)
 	if err != nil {
 		return nil, err
+	}
+	if l.engine.enableStartTimestamps && !qOpts.disableStartTimestamps {
+		return nil, errors.Wrap(parse.ErrNotImplemented, "start timestamps with distributed execution")
 	}
 	qOpts.LogicalOptimizers = []logicalplan.Optimizer{
 		logicalplan.PassthroughOptimizer{Endpoints: endpoints},

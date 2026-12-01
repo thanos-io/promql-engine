@@ -139,21 +139,34 @@ type QueryOpts struct {
 func (opts QueryOpts) LookbackDelta() time.Duration { return opts.LookbackDeltaParam }
 func (opts QueryOpts) EnablePerStepStats() bool     { return opts.EnablePerStepStatsParam }
 
-// UseStartTimestamps disables the broader Prometheus per-query option.
+// UseStartTimestamps opts out when these options are passed to Prometheus.
+// A Thanos Engine uses its own EnableStartTimestamps setting for native QueryOpts.
 func (QueryOpts) UseStartTimestamps() *bool { return new(false) }
 
 func fromPromQLOpts(opts promql.QueryOpts) (*QueryOpts, error) {
-	if opts == nil {
+	var disabled bool
+	switch opts := opts.(type) {
+	case nil:
 		return &QueryOpts{}, nil
-	}
-	enabled := opts.UseStartTimestamps()
-	if enabled != nil && *enabled {
-		return nil, errors.Wrap(parse.ErrNotImplemented, "start-timestamp evaluation")
+	case QueryOpts:
+		disabled = opts.disableStartTimestamps
+	case *QueryOpts:
+		if opts == nil {
+			return &QueryOpts{}, nil
+		}
+		disabled = opts.disableStartTimestamps
+	default:
+		if enabled := opts.UseStartTimestamps(); enabled != nil {
+			if *enabled {
+				return nil, errors.Wrap(parse.ErrNotImplemented, "start-timestamp evaluation")
+			}
+			disabled = true
+		}
 	}
 	return &QueryOpts{
 		LookbackDeltaParam:      opts.LookbackDelta(),
 		EnablePerStepStatsParam: opts.EnablePerStepStats(),
-		disableStartTimestamps:  enabled != nil,
+		disableStartTimestamps:  disabled,
 	}, nil
 }
 

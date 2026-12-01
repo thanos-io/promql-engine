@@ -5286,6 +5286,9 @@ func TestStartTimestampsQueryOptOut(t *testing.T) {
 		want float64
 	}{
 		{"inherit", promql.NewPrometheusQueryOpts(false, 0, nil), 0.7},
+		{"native options", engine.QueryOpts{}, 0.7},
+		{"native options pointer", &engine.QueryOpts{}, 0.7},
+		{"nil native options pointer", (*engine.QueryOpts)(nil), 0.7},
 		{"explicit opt-out", promql.NewPrometheusQueryOpts(false, 0, new(false)), 0.2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -5299,6 +5302,25 @@ func TestStartTimestampsQueryOptOut(t *testing.T) {
 			testutil.Assert(t, math.Abs(vec[0].F-tc.want) < 1e-12, "got %v, want %v", vec[0].F, tc.want)
 		})
 	}
+}
+
+func TestStartTimestampsDistributedOptOut(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := storageWithMockSeries(counterSeriesWithStarts([]int64{10, 20}, []float64{5, 7}, []int64{1000, 10000}, false))
+	opts := engine.Opts{EnableStartTimestamps: true, Timeout: time.Minute, MaxSamples: 1000}
+	leaf := engine.NewRemoteEngine(opts, store, 0, 20000, nil)
+	endpoints := api.NewStaticEndpoints([]api.RemoteEngine{leaf})
+	e := engine.NewDistributedEngine(opts)
+	q, err := e.MakeInstantQuery(ctx, store, endpoints, promql.NewPrometheusQueryOpts(false, 0, new(false)),
+		"rate(counter_total[12s])", time.Unix(20, 0))
+	testutil.Ok(t, err)
+	defer q.Close()
+	result := q.Exec(ctx)
+	testutil.Ok(t, result.Err)
+	vec := result.Value.(promql.Vector)
+	testutil.Equals(t, 1, len(vec))
+	testutil.Assert(t, math.Abs(vec[0].F-0.2) < 1e-12, "got %v, want 0.2", vec[0].F)
 }
 
 func TestFloatCounterStartTimestampsAcrossQuerySteps(t *testing.T) {
