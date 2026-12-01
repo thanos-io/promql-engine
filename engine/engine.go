@@ -102,8 +102,10 @@ type Opts struct {
 
 	// EnableStartTimestamps uses native start timestamps from the built-in Prometheus
 	// scanners for float and histogram counters: rate, increase, irate, resets, xrate,
-	// and anchored rate and increase. It does not enable Prometheus's per-query option,
-	// and is not supported with custom scanners or distributed execution.
+	// and anchored rate and increase. With this enabled, ordinary rate and
+	// increase retain all samples in each range window to compare adjacent starts.
+	// Prometheus query options can disable it, but cannot turn it on per query.
+	// It is not supported with custom scanners or distributed execution.
 	EnableStartTimestamps bool
 
 	// EnableAnalysis enables query analysis.
@@ -121,6 +123,8 @@ type QueryOpts struct {
 	// they are accessed by methods of the same name.
 	LookbackDeltaParam      time.Duration
 	EnablePerStepStatsParam bool
+
+	disableStartTimestamps bool // Explicit opt-out from promql.QueryOpts.
 
 	// DecodingConcurrency can be used to override the DecodingConcurrency engine setting.
 	DecodingConcurrency int
@@ -142,12 +146,14 @@ func fromPromQLOpts(opts promql.QueryOpts) (*QueryOpts, error) {
 	if opts == nil {
 		return &QueryOpts{}, nil
 	}
-	if enabled := opts.UseStartTimestamps(); enabled != nil && *enabled {
+	enabled := opts.UseStartTimestamps()
+	if enabled != nil && *enabled {
 		return nil, errors.Wrap(parse.ErrNotImplemented, "start-timestamp evaluation")
 	}
 	return &QueryOpts{
 		LookbackDeltaParam:      opts.LookbackDelta(),
 		EnablePerStepStatsParam: opts.EnablePerStepStats(),
+		disableStartTimestamps:  enabled != nil,
 	}, nil
 }
 
@@ -506,6 +512,9 @@ func (e *Engine) makeQueryOpts(start time.Time, end time.Time, step time.Duratio
 		return res
 	}
 
+	if opts.disableStartTimestamps {
+		res.EnableStartTimestamps = false
+	}
 	if opts.LookbackDelta() > 0 {
 		res.LookbackDelta = opts.LookbackDelta()
 	}
@@ -534,11 +543,26 @@ func (e *Engine) getLogicalOptimizers(opts *QueryOpts) []logicalplan.Optimizer {
 }
 
 func (e *Engine) storageScanners(queryable storage.Queryable, qOpts *query.Options, lplan logicalplan.Plan) (engstorage.Scanners, error) {
+	if qOpts.EnableStartTimestamps {
+		if e.scanners != nil {
+			return nil, errors.Wrap(parse.ErrNotImplemented, "start timestamps with custom scanners")
+		}
+		// Inspect the optimized plan so this also covers remote nodes supplied
+		// directly or inserted by a caller's logical optimizer.
+		root := lplan.Root()
+		var remote bool
+		logicalplan.Traverse(&root, func(node *logicalplan.Node) {
+			switch (*node).Type() {
+			case logicalplan.RemoteExecutionNode, logicalplan.RemoteMergeNode:
+				remote = true
+			}
+		})
+		if remote {
+			return nil, errors.Wrap(parse.ErrNotImplemented, "start timestamps with distributed execution")
+		}
+	}
 	if e.scanners == nil {
 		return promstorage.NewPrometheusScanners(queryable, qOpts, lplan)
-	}
-	if qOpts.EnableStartTimestamps {
-		return nil, errors.Wrap(parse.ErrNotImplemented, "start timestamps with custom scanners")
 	}
 	return e.scanners, nil
 }

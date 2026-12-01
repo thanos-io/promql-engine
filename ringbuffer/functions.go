@@ -492,10 +492,9 @@ func extrapolatedRate(samples []Sample, numSamples int, isCounter, isRate bool, 
 
 	if hd {
 		if numSamples == 1 {
-			// An in-window start makes a single histogram sufficient.
+			// Like Prometheus, scale a copy of the lone histogram without
+			// changing its reset hint.
 			resultHistogram = first.V.H.Copy()
-			resultHistogram.CounterResetHint = histogram.GaugeType
-			resultHistogram.Compact(0)
 		} else {
 			resultHistogram, warn, err = histogramRate(samples, isCounter, true)
 			if err != nil || resultHistogram == nil {

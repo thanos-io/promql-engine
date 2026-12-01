@@ -109,7 +109,7 @@ func TestPromqlAcceptance(t *testing.T) {
 			"testdata/type_and_unit.test",       // feature unsupported
 			"testdata/extended_vectors.test",    // run by TestExtendedVectorsAcceptance without range vector results
 			"testdata/fill-modifier.test",       // experimental binary fill modifiers unsupported
-			"testdata/start_timestamps.test",    // experimental start-timestamp evaluation unsupported
+			"testdata/start_timestamps.test",    // supported cases covered separately; upstream file also tests overlap warnings
 			"testdata/info.test",                // info() function unsupported
 			"testdata/literals.test",            // string literal expressions as query results unsupported
 			"testdata/range_queries.test",       // matrix selector as instant query result unsupported
@@ -5262,10 +5262,41 @@ func TestCounterStartTimestamps(t *testing.T) {
 							testutil.Ok(t, got.Err)
 							testutil.Ok(t, want.Err)
 							testutil.Equals(t, want.Value.String(), got.Value.String())
+							for i, sample := range want.Value.(promql.Vector) {
+								if sample.H != nil {
+									testutil.Equals(t, sample.H.CounterResetHint, got.Value.(promql.Vector)[i].H.CounterResetHint)
+								}
+							}
 						})
 					}
 				})
 			}
+		})
+	}
+}
+
+func TestStartTimestampsQueryOptOut(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	e := engine.New(engine.Opts{EnableStartTimestamps: true, Timeout: time.Minute, MaxSamples: 1000})
+	store := storageWithMockSeries(counterSeriesWithStarts([]int64{10, 20}, []float64{5, 7}, []int64{1000, 10000}, false))
+	for _, tc := range []struct {
+		name string
+		opts promql.QueryOpts
+		want float64
+	}{
+		{"inherit", promql.NewPrometheusQueryOpts(false, 0, nil), 0.7},
+		{"explicit opt-out", promql.NewPrometheusQueryOpts(false, 0, new(false)), 0.2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q, err := e.NewInstantQuery(ctx, store, tc.opts, "rate(counter_total[12s])", time.Unix(20, 0))
+			testutil.Ok(t, err)
+			defer q.Close()
+			result := q.Exec(ctx)
+			testutil.Ok(t, result.Err)
+			vec := result.Value.(promql.Vector)
+			testutil.Equals(t, 1, len(vec))
+			testutil.Assert(t, math.Abs(vec[0].F-tc.want) < 1e-12, "got %v, want %v", vec[0].F, tc.want)
 		})
 	}
 }
@@ -5322,6 +5353,10 @@ func TestStartTimestampsRejectedAtQueryBoundary(t *testing.T) {
 		}},
 		{"enabled on distributed engine", func() (promql.Query, error) {
 			return engine.NewDistributedEngine(enabled).MakeInstantQuery(ctx, nil, endpoints, nil, "1", now)
+		}},
+		{"enabled with remote plan", func() (promql.Query, error) {
+			plan := logicalplan.RemoteExecution{Query: &logicalplan.NumberLiteral{Val: 1}}
+			return engine.New(enabled).MakeInstantQueryFromPlan(ctx, nil, &engine.QueryOpts{}, plan, now)
 		}},
 		{"enabled with custom scanners", func() (promql.Query, error) {
 			return engine.NewWithScanners(enabled, &scannersWithWarns{}).NewInstantQuery(ctx, nil, nil, "rate(counter_total[1m])", now)
