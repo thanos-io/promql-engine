@@ -5275,7 +5275,7 @@ func TestCounterStartTimestamps(t *testing.T) {
 	}
 }
 
-func TestStartTimestampsQueryOptOut(t *testing.T) {
+func TestStartTimestampsQueryOptions(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	e := engine.New(engine.Opts{EnableStartTimestamps: true, Timeout: time.Minute, MaxSamples: 1000})
@@ -5289,6 +5289,7 @@ func TestStartTimestampsQueryOptOut(t *testing.T) {
 		{"native options", engine.QueryOpts{}, 0.7},
 		{"native options pointer", &engine.QueryOpts{}, 0.7},
 		{"nil native options pointer", (*engine.QueryOpts)(nil), 0.7},
+		{"explicit true with engine enabled", promql.NewPrometheusQueryOpts(false, 0, new(true)), 0.7},
 		{"explicit opt-out", promql.NewPrometheusQueryOpts(false, 0, new(false)), 0.2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -5375,6 +5376,9 @@ func TestStartTimestampsRejectedAtQueryBoundary(t *testing.T) {
 		}},
 		{"enabled on distributed engine", func() (promql.Query, error) {
 			return engine.NewDistributedEngine(enabled).MakeInstantQuery(ctx, nil, endpoints, nil, "1", now)
+		}},
+		{"explicit true on enabled distributed engine", func() (promql.Query, error) {
+			return engine.NewDistributedEngine(enabled).MakeInstantQuery(ctx, nil, endpoints, opts, "1", now)
 		}},
 		{"enabled with remote plan", func() (promql.Query, error) {
 			plan := logicalplan.RemoteExecution{Query: &logicalplan.NumberLiteral{Val: 1}}

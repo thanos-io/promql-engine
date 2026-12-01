@@ -143,7 +143,7 @@ func (opts QueryOpts) EnablePerStepStats() bool     { return opts.EnablePerStepS
 // A Thanos Engine uses its own EnableStartTimestamps setting for native QueryOpts.
 func (QueryOpts) UseStartTimestamps() *bool { return new(false) }
 
-func fromPromQLOpts(opts promql.QueryOpts) (*QueryOpts, error) {
+func fromPromQLOpts(opts promql.QueryOpts, enableStartTimestamps bool) (*QueryOpts, error) {
 	var disabled bool
 	switch opts := opts.(type) {
 	case nil:
@@ -157,10 +157,10 @@ func fromPromQLOpts(opts promql.QueryOpts) (*QueryOpts, error) {
 		disabled = opts.disableStartTimestamps
 	default:
 		if enabled := opts.UseStartTimestamps(); enabled != nil {
-			if *enabled {
+			if *enabled && !enableStartTimestamps {
 				return nil, errors.Wrap(parse.ErrNotImplemented, "start-timestamp evaluation")
 			}
-			disabled = true
+			disabled = !*enabled
 		}
 	}
 	return &QueryOpts{
@@ -489,7 +489,7 @@ func (e *Engine) MakeRangeQueryFromPlan(ctx context.Context, q storage.Queryable
 
 // NewInstantQuery implements the promql.Engine interface.
 func (e *Engine) NewInstantQuery(ctx context.Context, q storage.Queryable, opts promql.QueryOpts, qs string, ts time.Time) (promql.Query, error) {
-	qOpts, err := fromPromQLOpts(opts)
+	qOpts, err := fromPromQLOpts(opts, e.enableStartTimestamps)
 	if err != nil {
 		return nil, err
 	}
@@ -498,7 +498,7 @@ func (e *Engine) NewInstantQuery(ctx context.Context, q storage.Queryable, opts 
 
 // NewRangeQuery implements the promql.Engine interface.
 func (e *Engine) NewRangeQuery(ctx context.Context, q storage.Queryable, opts promql.QueryOpts, qs string, start, end time.Time, step time.Duration) (promql.Query, error) {
-	qOpts, err := fromPromQLOpts(opts)
+	qOpts, err := fromPromQLOpts(opts, e.enableStartTimestamps)
 	if err != nil {
 		return nil, err
 	}

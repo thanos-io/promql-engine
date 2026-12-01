@@ -146,7 +146,7 @@ func (l DistributedEngine) MakeRangeQuery(ctx context.Context, q storage.Queryab
 }
 
 func (l DistributedEngine) queryOpts(opts promql.QueryOpts, endpoints api.RemoteEndpoints) (*QueryOpts, error) {
-	qOpts, err := fromPromQLOpts(opts)
+	qOpts, err := fromPromQLOpts(opts, l.engine.enableStartTimestamps)
 	if err != nil {
 		return nil, err
 	}
