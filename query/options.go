@@ -14,13 +14,12 @@ type Options struct {
 	StepsBatch               int
 	LookbackDelta            time.Duration
 	EnablePerStepStats       bool
+	EnableStartTimestamps    bool
 	ExtLookbackDelta         time.Duration
 	NoStepSubqueryIntervalFn func(time.Duration) time.Duration
 	EnableAnalysis           bool
 	DecodingConcurrency      int
 	SampleTracker            SampleTracker // Tracks current samples in memory
-
-	EnableFloatCounterStartTimestamps bool
 }
 
 // TotalSteps returns the total number of steps in the query, regardless of batching.
@@ -61,8 +60,7 @@ func NestedOptionsForSubquery(opts *Options, step, queryRange, offset time.Durat
 		EnableAnalysis:           opts.EnableAnalysis,
 		DecodingConcurrency:      opts.DecodingConcurrency,
 		SampleTracker:            opts.SampleTracker,
-
-		EnableFloatCounterStartTimestamps: opts.EnableFloatCounterStartTimestamps,
+		EnableStartTimestamps:    opts.EnableStartTimestamps,
 	}
 	if nOpts.SampleTracker == nil {
 		nOpts.SampleTracker = NewSampleTracker(0)

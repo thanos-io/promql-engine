@@ -100,6 +100,12 @@ type Opts struct {
 	// This will default to false.
 	EnableXFunctions bool
 
+	// EnableStartTimestamps uses native start timestamps from the built-in Prometheus
+	// scanners for float and histogram counters: rate, increase, irate, resets, xrate,
+	// and anchored rate and increase. It does not enable Prometheus's per-query option,
+	// and is not supported with custom scanners or distributed execution.
+	EnableStartTimestamps bool
+
 	// EnableAnalysis enables query analysis.
 	EnableAnalysis bool
 
@@ -116,11 +122,6 @@ type QueryOpts struct {
 	LookbackDeltaParam      time.Duration
 	EnablePerStepStatsParam bool
 
-	// EnableFloatCounterStartTimestamps uses native float start timestamps with
-	// the built-in Prometheus scanners for rate, increase, irate, resets, xrate,
-	// and anchored rate and increase.
-	EnableFloatCounterStartTimestamps bool
-
 	// DecodingConcurrency can be used to override the DecodingConcurrency engine setting.
 	DecodingConcurrency int
 
@@ -134,7 +135,7 @@ type QueryOpts struct {
 func (opts QueryOpts) LookbackDelta() time.Duration { return opts.LookbackDeltaParam }
 func (opts QueryOpts) EnablePerStepStats() bool     { return opts.EnablePerStepStatsParam }
 
-// UseStartTimestamps disables unsupported start-timestamp evaluation.
+// UseStartTimestamps disables the broader Prometheus per-query option.
 func (QueryOpts) UseStartTimestamps() *bool { return new(false) }
 
 func fromPromQLOpts(opts promql.QueryOpts) (*QueryOpts, error) {
@@ -228,14 +229,15 @@ func NewWithScanners(opts Opts, scanners engstorage.Scanners) *Engine {
 
 		disableDuplicateLabelChecks: opts.DisableDuplicateLabelChecks,
 
-		logger:             opts.Logger,
-		lookbackDelta:      opts.LookbackDelta,
-		enablePerStepStats: opts.EnablePerStepStats,
-		logicalOptimizers:  opts.LogicalOptimizers,
-		timeout:            opts.Timeout,
-		metrics:            metrics,
-		extLookbackDelta:   opts.ExtLookbackDelta,
-		enableAnalysis:     opts.EnableAnalysis,
+		logger:                opts.Logger,
+		lookbackDelta:         opts.LookbackDelta,
+		enablePerStepStats:    opts.EnablePerStepStats,
+		enableStartTimestamps: opts.EnableStartTimestamps,
+		logicalOptimizers:     opts.LogicalOptimizers,
+		timeout:               opts.Timeout,
+		metrics:               metrics,
+		extLookbackDelta:      opts.ExtLookbackDelta,
+		enableAnalysis:        opts.EnableAnalysis,
 		noStepSubqueryIntervalFn: func(d time.Duration) time.Duration {
 			return time.Duration(opts.NoStepSubqueryIntervalFn(d.Milliseconds()) * 1000000)
 		},
@@ -257,12 +259,13 @@ type Engine struct {
 
 	disableDuplicateLabelChecks bool
 
-	logger             *slog.Logger
-	lookbackDelta      time.Duration
-	enablePerStepStats bool
-	logicalOptimizers  []logicalplan.Optimizer
-	timeout            time.Duration
-	metrics            *engineMetrics
+	logger                *slog.Logger
+	lookbackDelta         time.Duration
+	enablePerStepStats    bool
+	enableStartTimestamps bool
+	logicalOptimizers     []logicalplan.Optimizer
+	timeout               time.Duration
+	metrics               *engineMetrics
 
 	extLookbackDelta         time.Duration
 	decodingConcurrency      int
@@ -491,6 +494,7 @@ func (e *Engine) makeQueryOpts(start time.Time, end time.Time, step time.Duratio
 		StepsBatch:               stepsBatch,
 		LookbackDelta:            e.lookbackDelta,
 		EnablePerStepStats:       e.enablePerStepStats,
+		EnableStartTimestamps:    e.enableStartTimestamps,
 		ExtLookbackDelta:         e.extLookbackDelta,
 		EnableAnalysis:           e.enableAnalysis,
 		NoStepSubqueryIntervalFn: e.noStepSubqueryIntervalFn,
@@ -512,8 +516,6 @@ func (e *Engine) makeQueryOpts(start time.Time, end time.Time, step time.Duratio
 	if opts.DecodingConcurrency != 0 {
 		res.DecodingConcurrency = opts.DecodingConcurrency
 	}
-	res.EnableFloatCounterStartTimestamps = opts.EnableFloatCounterStartTimestamps
-
 	return res
 }
 
@@ -535,8 +537,8 @@ func (e *Engine) storageScanners(queryable storage.Queryable, qOpts *query.Optio
 	if e.scanners == nil {
 		return promstorage.NewPrometheusScanners(queryable, qOpts, lplan)
 	}
-	if qOpts.EnableFloatCounterStartTimestamps {
-		return nil, errors.Wrap(parse.ErrNotImplemented, "float-counter start timestamps with custom scanners")
+	if qOpts.EnableStartTimestamps {
+		return nil, errors.Wrap(parse.ErrNotImplemented, "start timestamps with custom scanners")
 	}
 	return e.scanners, nil
 }

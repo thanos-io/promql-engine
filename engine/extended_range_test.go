@@ -27,7 +27,6 @@ import (
 	"github.com/efficientgo/core/testutil"
 	"github.com/google/go-cmp/cmp"
 	"github.com/prometheus/common/promslog"
-	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/promql"
 	"github.com/prometheus/prometheus/promql/parser"
 	"github.com/prometheus/prometheus/promql/promqltest"
@@ -51,16 +50,9 @@ func TestExtendedVectorsAcceptance(t *testing.T) {
 	})
 }
 
-func TestExtendedFloatCounterStartTimestamps(t *testing.T) {
+func TestExtendedCounterStartTimestamps(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	e := engine.New(engine.Opts{
-		EnableXFunctions:            true,
-		EnableExperimentalFunctions: true,
-		LookbackDelta:               17 * time.Second,
-		Timeout:                     time.Minute,
-		MaxSamples:                  1000,
-	})
 	// At 30s the left edge is 18s. xrate scales by the sampled interval
 	// when it admits an anchor and covers the right edge; anchored rate
 	// always divides by the requested range.
@@ -83,51 +75,75 @@ func TestExtendedFloatCounterStartTimestamps(t *testing.T) {
 		{"single sample does not use a virtual zero", []int64{30}, []int64{20000}, []float64{7}, false, 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := newMockSeries([]string{labels.MetricName, "counter_total"}, tc.times, tc.values)
-			s.starts = tc.starts
-			store := storageWithMockSeries(s)
-			for _, q := range []struct {
-				expr string
-				want float64
-			}{
-				{"xrate(counter_total[12s])", tc.xrate},
-				{"rate(counter_total[12s] anchored)", tc.increase / 12},
-				{"increase(counter_total[12s] anchored)", tc.increase},
-			} {
-				t.Run(q.expr, func(t *testing.T) {
-					query, err := e.MakeInstantQuery(ctx, store, &engine.QueryOpts{EnableFloatCounterStartTimestamps: !tc.disabled}, q.expr, time.Unix(30, 0))
-					testutil.Ok(t, err)
-					defer query.Close()
-					result := query.Exec(ctx)
-					testutil.Ok(t, result.Err)
-					vec := result.Value.(promql.Vector)
-					testutil.Equals(t, 1, len(vec))
-					testutil.Assert(t, math.Abs(vec[0].F-q.want) < 1e-12, "got %v, want %v", vec[0].F, q.want)
+			e := engine.New(engine.Opts{
+				EnableStartTimestamps:       !tc.disabled,
+				EnableXFunctions:            true,
+				EnableExperimentalFunctions: true,
+				LookbackDelta:               17 * time.Second,
+				Timeout:                     time.Minute,
+				MaxSamples:                  1000,
+			})
+			for _, nativeHistogram := range []bool{false, true} {
+				name := "float"
+				if nativeHistogram {
+					name = "histogram"
+				}
+				t.Run(name, func(t *testing.T) {
+					store := storageWithMockSeries(counterSeriesWithStarts(tc.times, tc.values, tc.starts, nativeHistogram))
+					for _, q := range []struct {
+						expr string
+						want float64
+					}{
+						{"xrate(counter_total[12s])", tc.xrate},
+						{"rate(counter_total[12s] anchored)", tc.increase / 12},
+						{"increase(counter_total[12s] anchored)", tc.increase},
+					} {
+						t.Run(q.expr, func(t *testing.T) {
+							query, err := e.NewInstantQuery(ctx, store, nil, q.expr, time.Unix(30, 0))
+							testutil.Ok(t, err)
+							defer query.Close()
+							result := query.Exec(ctx)
+							testutil.Ok(t, result.Err)
+							vec := result.Value.(promql.Vector)
+							if nativeHistogram && len(tc.times) == 1 && q.expr == "xrate(counter_total[12s])" {
+								testutil.Equals(t, 0, len(vec))
+								return
+							}
+							testutil.Equals(t, 1, len(vec))
+							got := vec[0].F
+							if nativeHistogram {
+								testutil.Assert(t, vec[0].H != nil)
+								got = vec[0].H.Count
+							}
+							testutil.Assert(t, math.Abs(got-q.want) < 1e-12, "got %v, want %v", got, q.want)
+						})
+					}
 				})
 			}
 		})
 	}
 }
 
-func TestExtendedFloatCounterStartTimestampsAcrossQuerySteps(t *testing.T) {
+func TestExtendedCounterStartTimestampsAcrossQuerySteps(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	e := engine.New(engine.Opts{EnableXFunctions: true, EnableExperimentalFunctions: true, Timeout: time.Minute, MaxSamples: 1000})
-	s := newMockSeries([]string{labels.MetricName, "counter_total"}, []int64{20, 30}, []float64{5, 7})
-	s.starts = []int64{1000, 20000}
-	store := storageWithMockSeries(s)
+	e := engine.New(engine.Opts{EnableStartTimestamps: true, EnableXFunctions: true, EnableExperimentalFunctions: true, Timeout: time.Minute, MaxSamples: 1000})
 	// At the second step, the first sample becomes the anchor and the second
 	// was prefetched. Both must retain their starts to detect the reset.
 	for _, tc := range []struct {
-		expr string
-		want []float64
+		name, expr string
+		histogram  bool
+		want       []float64
 	}{
-		{"xrate(counter_total[12s])", []float64{0, 7.0 / 10}},
-		{"increase(counter_total[12s] anchored)", []float64{0, 7}},
-		{"xincrease(counter_total[12s])", []float64{5, 2}},
+		{"float xrate", "xrate(counter_total[12s])", false, []float64{0, 7.0 / 10}},
+		{"float anchored", "increase(counter_total[12s] anchored)", false, []float64{0, 7}},
+		{"float xincrease", "xincrease(counter_total[12s])", false, []float64{5, 2}},
+		{"histogram xrate", "xrate(counter_total[12s])", true, []float64{7.0 / 10}},
+		{"histogram anchored", "increase(counter_total[12s] anchored)", true, []float64{0, 7}},
 	} {
-		t.Run(tc.expr, func(t *testing.T) {
-			q, err := e.MakeRangeQuery(ctx, store, &engine.QueryOpts{EnableFloatCounterStartTimestamps: true},
+		t.Run(tc.name, func(t *testing.T) {
+			store := storageWithMockSeries(counterSeriesWithStarts([]int64{20, 30}, []float64{5, 7}, []int64{1000, 20000}, tc.histogram))
+			q, err := e.NewRangeQuery(ctx, store, nil,
 				tc.expr, time.Unix(20, 0), time.Unix(32, 0), 12*time.Second)
 			testutil.Ok(t, err)
 			defer q.Close()
@@ -135,6 +151,13 @@ func TestExtendedFloatCounterStartTimestampsAcrossQuerySteps(t *testing.T) {
 			testutil.Ok(t, result.Err)
 			matrix := result.Value.(promql.Matrix)
 			testutil.Equals(t, 1, len(matrix))
+			if tc.histogram {
+				testutil.Equals(t, len(tc.want), len(matrix[0].Histograms))
+				for i, point := range matrix[0].Histograms {
+					testutil.Assert(t, math.Abs(point.H.Count-tc.want[i]) < 1e-12, "at %v: got %v, want %v", point.T, point.H.Count, tc.want[i])
+				}
+				return
+			}
 			testutil.Equals(t, len(tc.want), len(matrix[0].Floats))
 			for i, point := range matrix[0].Floats {
 				testutil.Assert(t, math.Abs(point.F-tc.want[i]) < 1e-12, "at %v: got %v, want %v", point.T, point.F, tc.want[i])

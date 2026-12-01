@@ -122,7 +122,7 @@ func instantValue(samples []Sample, isRate bool) (float64, *histogram.FloatHisto
 			warn |= warnings.WarnNotGauge
 		}
 
-		if !isRate || !ss[1].V.H.DetectReset(ss[0].V.H) {
+		if !isRate || !histogramCounterReset(ss[0], ss[1]) {
 			_, _, nhcbBoundsReconciled, err := resultSample.V.H.Sub(ss[0].V.H)
 			if err != nil {
 				// Convert incompatible schema error to warning
@@ -476,7 +476,7 @@ func extrapolatedRate(samples []Sample, numSamples int, isCounter, isRate bool, 
 	}
 	first := samples[0]
 	st := first.V.ST
-	hasBaseline := isCounter && first.V.H == nil && st != 0 && rangeStart < st && st < first.T
+	hasBaseline := isCounter && st != 0 && rangeStart < st && st < first.T
 	if numSamples < 2 && !hasBaseline {
 		return 0, nil, false, 0, nil
 	}
@@ -490,11 +490,17 @@ func extrapolatedRate(samples []Sample, numSamples int, isCounter, isRate bool, 
 		return 0, nil, false, warnings.WarnMixedFloatsHistograms, nil
 	}
 
-	if samples[0].V.H != nil {
-		var err error
-		resultHistogram, warn, err = histogramRate(samples, isCounter)
-		if err != nil {
-			return 0, nil, false, warn, err
+	if hd {
+		if numSamples == 1 {
+			// An in-window start makes a single histogram sufficient.
+			resultHistogram = first.V.H.Copy()
+			resultHistogram.CounterResetHint = histogram.GaugeType
+			resultHistogram.Compact(0)
+		} else {
+			resultHistogram, warn, err = histogramRate(samples, isCounter, true)
+			if err != nil || resultHistogram == nil {
+				return 0, nil, false, warn, err
+			}
 		}
 	} else {
 		resultValue = samples[len(samples)-1].V.F - samples[0].V.F
@@ -536,7 +542,15 @@ func extrapolatedRate(samples []Sample, numSamples int, isCounter, isRate bool, 
 		// Use the known start instead of extrapolating before the first sample.
 		durationToStart = 0
 		sampledInterval = float64(samples[len(samples)-1].T-st) / 1000
-		resultValue += first.V.F
+		if !hd {
+			resultValue += first.V.F
+		} else if numSamples > 1 {
+			if _, _, reconciled, err := resultHistogram.Add(first.V.H); err != nil {
+				return 0, nil, false, warn | histogramErrorWarning(err), nil
+			} else if reconciled {
+				warn |= warnings.WarnNHCBBoundsReconciledAdd
+			}
+		}
 	} else if durationToStart >= extrapolationThreshold {
 		durationToStart = averageDurationBetweenSamples / 2
 	}
@@ -577,11 +591,6 @@ func extrapolatedRate(samples []Sample, numSamples int, isCounter, isRate bool, 
 		resultValue *= factor
 	} else {
 		resultHistogram.Mul(factor)
-	}
-
-	if samples[0].V.H != nil && resultHistogram == nil {
-		// to prevent appending sample with 0
-		return 0, nil, false, warn, nil
 	}
 
 	return resultValue, resultHistogram, true, warn, nil
@@ -674,7 +683,7 @@ func extendedRate(samples []Sample, isCounter, isRate bool, stepTime int64, sele
 			}
 		}
 
-		resultHistogram, warn, err := histogramRate(samples[firstPoint:], isCounter)
+		resultHistogram, warn, err := histogramRate(samples[firstPoint:], isCounter, isRate)
 		if err != nil {
 			return 0, nil, false, warn, err
 		}
@@ -1105,15 +1114,16 @@ func correctForCounterResetsHistogram(samples []Sample, first, last int, left, r
 		return true
 	}
 
-	for _, p := range samples[from : to+1] {
-		if p.V.H.DetectReset(prev) {
+	// Only anchored boundaries are real samples with meaningful start timestamps.
+	for i, p := range samples[from : to+1] {
+		if (!smoothed && startTimestampReset(samples[from+i-1], p)) || p.V.H.DetectReset(prev) {
 			if !addCorrection(prev) {
 				return nil, warn, false
 			}
 		}
 		prev = p.V.H
 	}
-	if right.DetectReset(prev) {
+	if (!smoothed && startTimestampReset(samples[last-1], samples[last])) || right.DetectReset(prev) {
 		if !addCorrection(prev) {
 			return nil, warn, false
 		}
@@ -1124,7 +1134,7 @@ func correctForCounterResetsHistogram(samples []Sample, first, last int, left, r
 // histogramRate is a helper function for extrapolatedRate. It requires
 // points[0] to be a histogram. It returns nil if any other Point in points is
 // not a histogram.
-func histogramRate(points []Sample, isCounter bool) (*histogram.FloatHistogram, warnings.Warnings, error) {
+func histogramRate(points []Sample, isCounter, useStartTimestamps bool) (*histogram.FloatHistogram, warnings.Warnings, error) {
 	// Calculating a rate on a single sample is not defined.
 	if len(points) < 2 {
 		return nil, 0, nil
@@ -1151,7 +1161,7 @@ func histogramRate(points []Sample, isCounter bool) (*histogram.FloatHistogram, 
 	// bucket layout of the 1st sample because we do not need to look at it.
 	if isCounter && len(points) > 1 {
 		second := points[1].V.H
-		if second != nil && second.DetectReset(prev) {
+		if second != nil && ((useStartTimestamps && startTimestampReset(points[0], points[1])) || second.DetectReset(prev)) {
 			prev = &histogram.FloatHistogram{}
 			prev.Schema = second.Schema
 			prev.CustomValues = second.CustomValues
@@ -1202,9 +1212,9 @@ func histogramRate(points []Sample, isCounter bool) (*histogram.FloatHistogram, 
 
 	if isCounter {
 		// Second iteration to deal with counter resets.
-		for _, currPoint := range points[1:] {
+		for i, currPoint := range points[1:] {
 			curr := currPoint.V.H
-			if curr.DetectReset(prev) {
+			if (useStartTimestamps && startTimestampReset(points[i], currPoint)) || curr.DetectReset(prev) {
 				if _, _, _, err := h.Add(prev); err != nil {
 					return nil, warn, err
 				}
@@ -1644,7 +1654,7 @@ func resets(points []Sample) float64 {
 		case prevSample.V.H != nil && curSample.V.H == nil, prevSample.V.H == nil && curSample.V.H != nil:
 			count++
 		case prevSample.V.H != nil && curSample.V.H != nil:
-			if curSample.V.H.DetectReset(prevSample.V.H) {
+			if histogramCounterReset(prevSample, curSample) {
 				count++
 			}
 		}
@@ -1658,7 +1668,7 @@ func floatCounterResetCorrection(samples []Sample, useStartTimestamps bool) floa
 	var correction float64
 	for i, curr := range samples[1:] {
 		prev := samples[i]
-		if curr.V.F < prev.V.F || (useStartTimestamps && floatStartTimestampReset(prev, curr)) {
+		if curr.V.F < prev.V.F || (useStartTimestamps && startTimestampReset(prev, curr)) {
 			correction += prev.V.F
 		}
 	}
@@ -1666,10 +1676,14 @@ func floatCounterResetCorrection(samples []Sample, useStartTimestamps bool) floa
 }
 
 func floatCounterReset(prev, curr Sample) bool {
-	return curr.V.F < prev.V.F || floatStartTimestampReset(prev, curr)
+	return curr.V.F < prev.V.F || startTimestampReset(prev, curr)
 }
 
-func floatStartTimestampReset(prev, curr Sample) bool {
+func histogramCounterReset(prev, curr Sample) bool {
+	return startTimestampReset(prev, curr) || curr.V.H.DetectReset(prev.V.H)
+}
+
+func startTimestampReset(prev, curr Sample) bool {
 	st := curr.V.ST
 	if st == 0 || st == prev.V.ST || st >= curr.T || st < prev.T {
 		return false

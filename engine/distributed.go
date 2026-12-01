@@ -8,8 +8,10 @@ import (
 	"time"
 
 	"github.com/thanos-io/promql-engine/api"
+	"github.com/thanos-io/promql-engine/execution/parse"
 	"github.com/thanos-io/promql-engine/logicalplan"
 
+	"github.com/efficientgo/core/errors"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/promql"
 	"github.com/prometheus/prometheus/storage"
@@ -74,13 +76,9 @@ func (l DistributedEngine) MakeInstantQueryFromPlan(ctx context.Context, q stora
 	// recomputing those fields in each optimizer.
 	e = api.NewCachedEndpoints(e)
 
-	qOpts, err := fromPromQLOpts(opts)
+	qOpts, err := l.queryOpts(opts, e)
 	if err != nil {
 		return nil, err
-	}
-	qOpts.LogicalOptimizers = []logicalplan.Optimizer{
-		logicalplan.PassthroughOptimizer{Endpoints: e},
-		logicalplan.DistributedExecutionOptimizer{Endpoints: e},
 	}
 
 	return l.engine.MakeInstantQueryFromPlan(ctx, q, qOpts, plan, ts)
@@ -99,13 +97,9 @@ func (l DistributedEngine) MakeRangeQueryFromPlan(ctx context.Context, q storage
 	// recomputing those fields in each optimizer.
 	e = api.NewCachedEndpoints(e)
 
-	qOpts, err := fromPromQLOpts(opts)
+	qOpts, err := l.queryOpts(opts, e)
 	if err != nil {
 		return nil, err
-	}
-	qOpts.LogicalOptimizers = []logicalplan.Optimizer{
-		logicalplan.PassthroughOptimizer{Endpoints: e},
-		logicalplan.DistributedExecutionOptimizer{Endpoints: e},
 	}
 
 	return l.engine.MakeRangeQueryFromPlan(ctx, q, qOpts, plan, start, end, interval)
@@ -122,13 +116,9 @@ func (l DistributedEngine) MakeInstantQuery(ctx context.Context, q storage.Query
 	// recomputing those fields in each optimizer.
 	e = api.NewCachedEndpoints(e)
 
-	qOpts, err := fromPromQLOpts(opts)
+	qOpts, err := l.queryOpts(opts, e)
 	if err != nil {
 		return nil, err
-	}
-	qOpts.LogicalOptimizers = []logicalplan.Optimizer{
-		logicalplan.PassthroughOptimizer{Endpoints: e},
-		logicalplan.DistributedExecutionOptimizer{Endpoints: e},
 	}
 
 	return l.engine.MakeInstantQuery(ctx, q, qOpts, qs, ts)
@@ -147,14 +137,25 @@ func (l DistributedEngine) MakeRangeQuery(ctx context.Context, q storage.Queryab
 	// recomputing those fields in each optimizer.
 	e = api.NewCachedEndpoints(e)
 
+	qOpts, err := l.queryOpts(opts, e)
+	if err != nil {
+		return nil, err
+	}
+
+	return l.engine.MakeRangeQuery(ctx, q, qOpts, qs, start, end, interval)
+}
+
+func (l DistributedEngine) queryOpts(opts promql.QueryOpts, endpoints api.RemoteEndpoints) (*QueryOpts, error) {
+	if l.engine.enableStartTimestamps {
+		return nil, errors.Wrap(parse.ErrNotImplemented, "start timestamps with distributed execution")
+	}
 	qOpts, err := fromPromQLOpts(opts)
 	if err != nil {
 		return nil, err
 	}
 	qOpts.LogicalOptimizers = []logicalplan.Optimizer{
-		logicalplan.PassthroughOptimizer{Endpoints: e},
-		logicalplan.DistributedExecutionOptimizer{Endpoints: e},
+		logicalplan.PassthroughOptimizer{Endpoints: endpoints},
+		logicalplan.DistributedExecutionOptimizer{Endpoints: endpoints},
 	}
-
-	return l.engine.MakeRangeQuery(ctx, q, qOpts, qs, start, end, interval)
+	return qOpts, nil
 }

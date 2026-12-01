@@ -5217,11 +5217,10 @@ func TestStartTimestampsDisabled(t *testing.T) {
 	}
 }
 
-func TestFloatCounterStartTimestamps(t *testing.T) {
+func TestCounterStartTimestamps(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	ts := time.Unix(20, 0)
-	e := engine.New(engine.Opts{Timeout: time.Minute, MaxSamples: 1000})
 	ref := promql.NewEngine(promql.EngineOpts{Timeout: time.Minute, MaxSamples: 1000})
 	for _, tc := range []struct {
 		name    string
@@ -5231,30 +5230,40 @@ func TestFloatCounterStartTimestamps(t *testing.T) {
 		enabled bool
 	}{
 		{"forced reset", []int64{10, 20}, []float64{5, 7}, []int64{1000, 10000}, true},
+		{"later reset", []int64{10, 15, 20}, []float64{3, 5, 7}, []int64{1000, 1000, 15000}, true},
 		{"same epoch", []int64{10, 20}, []float64{5, 7}, []int64{1000, 1000}, true},
 		{"old epoch unknown", []int64{10, 20}, []float64{5, 7}, []int64{0, 10000}, true},
 		{"overlapping epoch", []int64{9, 14, 20}, []float64{4, 5, 7}, []int64{1000, 1000, 12000}, true},
 		{"disabled", []int64{10, 20}, []float64{5, 7}, []int64{1000, 10000}, false},
+		{"first start in window", []int64{10, 20}, []float64{5, 7}, []int64{9000, 9000}, true},
 		{"single sample", []int64{20}, []float64{7}, []int64{10000}, true},
 		{"single sample at left boundary", []int64{20}, []float64{7}, []int64{8000}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := newMockSeries([]string{labels.MetricName, "counter_total"}, tc.times, tc.values)
-			s.starts = tc.starts
-			store := storageWithMockSeries(s)
-			for _, fn := range []string{"rate", "increase", "irate", "resets", "count_over_time"} {
-				t.Run(fn, func(t *testing.T) {
-					expr := fn + "(counter_total[12s])"
-					actual, err := e.MakeInstantQuery(ctx, store, &engine.QueryOpts{EnableFloatCounterStartTimestamps: tc.enabled}, expr, ts)
-					testutil.Ok(t, err)
-					defer actual.Close()
-					expected, err := ref.NewInstantQuery(ctx, store, promql.NewPrometheusQueryOpts(false, 0, &tc.enabled), expr, ts)
-					testutil.Ok(t, err)
-					defer expected.Close()
-					got, want := actual.Exec(ctx), expected.Exec(ctx)
-					testutil.Ok(t, got.Err)
-					testutil.Ok(t, want.Err)
-					testutil.Equals(t, want.Value.String(), got.Value.String())
+			e := engine.New(engine.Opts{EnableStartTimestamps: tc.enabled, Timeout: time.Minute, MaxSamples: 1000})
+			for _, nativeHistogram := range []bool{false, true} {
+				name := "float"
+				if nativeHistogram {
+					name = "histogram"
+				}
+				t.Run(name, func(t *testing.T) {
+					s := counterSeriesWithStarts(tc.times, tc.values, tc.starts, nativeHistogram)
+					store := storageWithMockSeries(s)
+					for _, fn := range []string{"rate", "increase", "irate", "resets", "count_over_time"} {
+						t.Run(fn, func(t *testing.T) {
+							expr := fn + "(counter_total[12s])"
+							actual, err := e.NewInstantQuery(ctx, store, nil, expr, ts)
+							testutil.Ok(t, err)
+							defer actual.Close()
+							expected, err := ref.NewInstantQuery(ctx, store, promql.NewPrometheusQueryOpts(false, 0, &tc.enabled), expr, ts)
+							testutil.Ok(t, err)
+							defer expected.Close()
+							got, want := actual.Exec(ctx), expected.Exec(ctx)
+							testutil.Ok(t, got.Err)
+							testutil.Ok(t, want.Err)
+							testutil.Equals(t, want.Value.String(), got.Value.String())
+						})
+					}
 				})
 			}
 		})
@@ -5267,8 +5276,8 @@ func TestFloatCounterStartTimestampsAcrossQuerySteps(t *testing.T) {
 	s := newMockSeries([]string{labels.MetricName, "counter_total"}, []int64{10, 20, 30}, []float64{5, 7, 8})
 	s.starts = []int64{1000, 10000, 10000}
 	store := storageWithMockSeries(s)
-	e := engine.New(engine.Opts{Timeout: time.Minute, MaxSamples: 1000})
-	q, err := e.MakeRangeQuery(ctx, store, &engine.QueryOpts{EnableFloatCounterStartTimestamps: true},
+	e := engine.New(engine.Opts{EnableStartTimestamps: true, Timeout: time.Minute, MaxSamples: 1000})
+	q, err := e.NewRangeQuery(ctx, store, nil,
 		"resets(counter_total[12s])", time.Unix(10, 0), time.Unix(30, 0), 10*time.Second)
 	testutil.Ok(t, err)
 	defer q.Close()
@@ -5287,6 +5296,7 @@ func TestStartTimestampsRejectedAtQueryBoundary(t *testing.T) {
 	e := engine.New(engine.Opts{})
 	distributed := engine.NewDistributedEngine(engine.Opts{})
 	endpoints := api.NewStaticEndpoints(nil)
+	enabled := engine.Opts{EnableStartTimestamps: true}
 
 	for _, tc := range []struct {
 		name      string
@@ -5309,6 +5319,12 @@ func TestStartTimestampsRejectedAtQueryBoundary(t *testing.T) {
 		}},
 		{"distributed range plan", func() (promql.Query, error) {
 			return distributed.MakeRangeQueryFromPlan(ctx, nil, endpoints, opts, nil, now, now.Add(time.Minute), time.Second)
+		}},
+		{"enabled on distributed engine", func() (promql.Query, error) {
+			return engine.NewDistributedEngine(enabled).MakeInstantQuery(ctx, nil, endpoints, nil, "1", now)
+		}},
+		{"enabled with custom scanners", func() (promql.Query, error) {
+			return engine.NewWithScanners(enabled, &scannersWithWarns{}).NewInstantQuery(ctx, nil, nil, "rate(counter_total[1m])", now)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -6276,6 +6292,21 @@ type mockSeries struct {
 	timestamps []int64
 	values     []float64
 	starts     []int64
+	histograms []*histogram.FloatHistogram
+}
+
+func counterSeriesWithStarts(times []int64, values []float64, starts []int64, nativeHistogram bool) *mockSeries {
+	s := newMockSeries([]string{labels.MetricName, "counter_total"}, slices.Clone(times), values)
+	s.starts = starts
+	if nativeHistogram {
+		s.histograms = make([]*histogram.FloatHistogram, len(values))
+		for i, count := range values {
+			s.histograms[i] = &histogram.FloatHistogram{
+				Count: count, ZeroCount: count, CounterResetHint: histogram.NotCounterReset,
+			}
+		}
+	}
+	return s
 }
 
 func newMockSeries(labels []string, timestamps []int64, values []float64) *mockSeries {
@@ -6295,6 +6326,7 @@ func (m mockSeries) Iterator(chunkenc.Iterator) chunkenc.Iterator {
 		timestamps: m.timestamps,
 		values:     m.values,
 		starts:     m.starts,
+		histograms: m.histograms,
 	}
 }
 
@@ -6303,22 +6335,19 @@ type mockIterator struct {
 	timestamps []int64
 	values     []float64
 	starts     []int64
+	histograms []*histogram.FloatHistogram
 }
 
 func (m *mockIterator) Next() chunkenc.ValueType {
 	m.i++
-	if m.i >= len(m.values) {
-		return chunkenc.ValNone
-	}
-
-	return chunkenc.ValFloat
+	return m.valueType()
 }
 
 func (m *mockIterator) Seek(t int64) chunkenc.ValueType {
 	if m.i > -1 && m.i < len(m.timestamps) {
 		currentTS := m.timestamps[m.i]
 		if currentTS >= t {
-			return chunkenc.ValFloat
+			return m.valueType()
 		}
 	}
 	for {
@@ -6341,8 +6370,14 @@ func (m *mockIterator) AtHistogram(_ *histogram.Histogram) (int64, *histogram.Hi
 	return 0, nil
 }
 
-func (m *mockIterator) AtFloatHistogram(_ *histogram.FloatHistogram) (int64, *histogram.FloatHistogram) {
-	return 0, nil
+func (m *mockIterator) AtFloatHistogram(reuse *histogram.FloatHistogram) (int64, *histogram.FloatHistogram) {
+	h := m.histograms[m.i]
+	if reuse == nil {
+		reuse = h.Copy()
+	} else {
+		h.CopyTo(reuse)
+	}
+	return m.AtT(), reuse
 }
 
 func (m *mockIterator) AtT() int64 { return m.timestamps[m.i] }
@@ -6354,6 +6389,16 @@ func (m *mockIterator) AtST() int64 {
 }
 
 func (m *mockIterator) Err() error { return nil }
+
+func (m *mockIterator) valueType() chunkenc.ValueType {
+	if m.i >= len(m.timestamps) {
+		return chunkenc.ValNone
+	}
+	if m.histograms != nil {
+		return chunkenc.ValFloatHistogram
+	}
+	return chunkenc.ValFloat
+}
 
 type slowSeriesSet struct {
 	empty bool

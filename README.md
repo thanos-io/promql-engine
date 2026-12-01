@@ -127,14 +127,6 @@ The Thanos PromQL engine follows the same PromQL specification but may differ in
 |------------------|---------------------------------------|---------------------------------------------------------------------------------------------------------------------------------|
 | `sort()`         | Filters out native histogram samples. | Retains native histogram samples. `sort()` is treated as a presentation-layer operation and does not alter the underlying data. |
 
-### Float counter start timestamps
-
-Local queries using the built-in Prometheus scanners can opt in through `engine.QueryOpts.EnableFloatCounterStartTimestamps`. For ordinary range selectors, `rate`, `increase`, `irate`, and `resets` read start timestamps from the storage iterator. A zero start timestamp is unknown. Start timestamps do not add samples or affect `count_over_time`.
-
-`xrate` and anchored `rate` and `increase` use start timestamps only to detect resets between real samples after choosing the baseline. An admitted anchor at or before the left edge participates at its actual timestamp. A changed, nonzero start must precede its own sample and follow the previous sample, or coincide with the previous sample if that sample had a known, earlier start. A discarded anchor does not participate. Scaling and sample eligibility are unchanged; the extended paths do not infer a zero-valued baseline.
-
-This does not enable Prometheus's general `use-start-timestamps` option: Prometheus does not support start timestamps for extended selectors. Smoothed selectors, `xincrease`, `xdelta`, histogram start timestamps, custom scanners, and distributed execution are outside this option's scope. Opted-in ordinary `rate` and `increase` retain the full range window to compare adjacent starts.
-
 ## Continuous benchmark
 
 If you are interested in the benchmark results captured by continuous benchmark, please check [here](https://thanos-io.github.io/promql-engine/dev/bench/).
