@@ -194,6 +194,8 @@ func (a *aggregate) initializeTables(ctx context.Context) error {
 	a.tables = tables
 	a.series = series
 
+	model.ReleaseSeries(a.next)
+
 	// Allocate outer slice for buffers; inner slices will be allocated by child operators
 	// or grow on demand. This avoids over-allocation when aggregating many series to few.
 	a.tempBuf = make([]model.StepVector, a.stepsBatch)

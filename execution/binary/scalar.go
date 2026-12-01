@@ -72,6 +72,10 @@ func (o *scalarOperator) Series(ctx context.Context) ([]labels.Labels, error) {
 	return o.series, nil
 }
 
+func (o *scalarOperator) ReleaseSeries() {
+	o.series = nil
+}
+
 func (o *scalarOperator) String() string {
 	return fmt.Sprintf("[vectorScalarBinary] %s", parser.ItemTypeStr[o.opType])
 }
@@ -156,6 +160,7 @@ func (o *scalarOperator) loadSeries(ctx context.Context) error {
 	}
 
 	o.series = series
+	model.ReleaseSeries(vectorSide)
 
 	// Pre-allocate buffers with appropriate inner slice capacities.
 	// One side is a scalar (1 sample), the other is a vector (len(vectorSeries) samples).

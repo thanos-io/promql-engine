@@ -236,6 +236,10 @@ func (t *Operator) Explain() []model.VectorOperator {
 	return t.inner.Explain()
 }
 
+func (t *Operator) ReleaseSeries() {
+	model.ReleaseSeries(t.inner)
+}
+
 func (t *Operator) String() string {
 	return t.inner.String()
 }

@@ -143,6 +143,10 @@ func (o *functionOperator) Series(ctx context.Context) ([]labels.Labels, error) 
 	return o.series, nil
 }
 
+func (o *functionOperator) ReleaseSeries() {
+	o.series = nil
+}
+
 func (o *functionOperator) Next(ctx context.Context, buf []model.StepVector) (int, error) {
 	select {
 	case <-ctx.Done():
@@ -238,6 +242,7 @@ func (o *functionOperator) loadSeries(ctx context.Context) error {
 			lbls := s.DropReserved(schema.IsMetadataLabel)
 			o.series[i] = lbls
 		}
+		model.ReleaseSeries(o.nextOps[o.vectorIndex])
 	})
 
 	return err
