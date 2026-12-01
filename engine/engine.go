@@ -116,6 +116,11 @@ type QueryOpts struct {
 	LookbackDeltaParam      time.Duration
 	EnablePerStepStatsParam bool
 
+	// EnableFloatCounterStartTimestamps uses native float start timestamps with
+	// the built-in Prometheus scanners for rate, increase, irate, resets, xrate,
+	// and anchored rate and increase.
+	EnableFloatCounterStartTimestamps bool
+
 	// DecodingConcurrency can be used to override the DecodingConcurrency engine setting.
 	DecodingConcurrency int
 
@@ -507,6 +512,7 @@ func (e *Engine) makeQueryOpts(start time.Time, end time.Time, step time.Duratio
 	if opts.DecodingConcurrency != 0 {
 		res.DecodingConcurrency = opts.DecodingConcurrency
 	}
+	res.EnableFloatCounterStartTimestamps = opts.EnableFloatCounterStartTimestamps
 
 	return res
 }
@@ -528,6 +534,9 @@ func (e *Engine) getLogicalOptimizers(opts *QueryOpts) []logicalplan.Optimizer {
 func (e *Engine) storageScanners(queryable storage.Queryable, qOpts *query.Options, lplan logicalplan.Plan) (engstorage.Scanners, error) {
 	if e.scanners == nil {
 		return promstorage.NewPrometheusScanners(queryable, qOpts, lplan)
+	}
+	if qOpts.EnableFloatCounterStartTimestamps {
+		return nil, errors.Wrap(parse.ErrNotImplemented, "float-counter start timestamps with custom scanners")
 	}
 	return e.scanners, nil
 }

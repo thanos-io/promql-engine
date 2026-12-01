@@ -89,8 +89,9 @@ type matrixSelector struct {
 
 	reusableIter chunkenc.Iterator
 
-	nonCounterMetric string
-	hasFloats        bool
+	nonCounterMetric         string
+	hasFloats                bool
+	readFloatStartTimestamps bool
 }
 
 const sampleLimitCheckInterval = 1
@@ -136,6 +137,15 @@ func NewMatrixSelector(
 
 		shard:     shard,
 		numShards: numShard,
+	}
+
+	if opts.EnableFloatCounterStartTimestamps && !smoothed {
+		switch functionName {
+		case "rate", "increase", "xrate":
+			m.readFloatStartTimestamps = true
+		case "irate", "resets":
+			m.readFloatStartTimestamps = !anchored
+		}
 	}
 
 	// For instant queries, set the step to a positive value
@@ -230,7 +240,7 @@ func (o *matrixSelector) Next(ctx context.Context, buf []model.StepVector) (int,
 				maxt += o.lookbackDelta
 			}
 
-			if err := scanner.selectPoints(mint, maxt, seriesTs, o.fhReader); err != nil {
+			if err := scanner.selectPoints(mint, maxt, seriesTs, o.fhReader, o.readFloatStartTimestamps); err != nil {
 				return 0, err
 			}
 			// TODO(saswatamcode): Handle multi-arg functions for matrixSelectors.
@@ -368,7 +378,9 @@ func (o *matrixSelector) newBuffer(ctx context.Context) ringbuffer.Buffer {
 	if o.smoothed {
 		return ringbuffer.NewSmoothed(ctx, 8, o.selectRange, o.offset, o.lookbackDelta-1, o.call)
 	}
-	if ringbuffer.UseStreamingRingBuffers(*o.opts, o.selectRange) {
+	// Start timestamp resets compare adjacent samples. The streaming rate buffer
+	// only retains reset pairs and window endpoints, so use the full window.
+	if !o.readFloatStartTimestamps && ringbuffer.UseStreamingRingBuffers(*o.opts, o.selectRange) {
 		switch o.functionName {
 		case "rate":
 			return ringbuffer.NewRateBuffer(ctx, *o.opts, true, true, o.selectRange, o.offset)
@@ -424,6 +436,7 @@ func (o *matrixSelector) String() string {
 func (m *matrixScanner) selectPoints(
 	mint, maxt, evalt int64,
 	fh *histogram.FloatHistogram,
+	readFloatStartTimestamps bool,
 ) error {
 	m.buffer.Reset(mint, evalt)
 	if m.iteratorDrained {
@@ -448,6 +461,7 @@ func (m *matrixScanner) selectPoints(
 			}
 			if t > maxt {
 				m.lastSample.T = t
+				m.lastSample.V.ST = 0
 				if m.lastSample.V.H == nil {
 					m.lastSample.V.H = fh.Copy()
 				} else {
@@ -462,11 +476,15 @@ func (m *matrixScanner) selectPoints(
 			if value.IsStaleNaN(v) {
 				continue
 			}
+			point := ringbuffer.Value{F: v}
+			if readFloatStartTimestamps {
+				point.ST = m.iterator.AtST()
+			}
 			if t > maxt {
-				m.lastSample.T, m.lastSample.V.F, m.lastSample.V.H = t, v, nil
+				m.lastSample = ringbuffer.Sample{T: t, V: point}
 				return nil
 			}
-			m.buffer.Push(t, ringbuffer.Value{F: v})
+			m.buffer.Push(t, point)
 		}
 	}
 	// Next returns ValNone on error as well as at the end of the series.

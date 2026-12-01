@@ -104,7 +104,7 @@ func instantValue(samples []Sample, isRate bool) (float64, *histogram.FloatHisto
 	resultSample := ss[1]
 	switch {
 	case ss[1].V.H == nil && ss[0].V.H == nil:
-		if !isRate || !(ss[1].V.F < ss[0].V.F) {
+		if !isRate || !floatCounterReset(ss[0], ss[1]) {
 			// Gauge, or counter without reset, or counter with NaN value.
 			resultSample.V.F = ss[1].V.F - ss[0].V.F
 		}
@@ -384,9 +384,6 @@ var rangeVectorFuncs = map[string]FunctionCall{
 		if f.Anchored || f.Smoothed {
 			return extendedRangeRate(f, true, true)
 		}
-		if len(f.Samples) < 2 {
-			return 0., nil, false, 0, nil
-		}
 		return extrapolatedRate(f.Samples, len(f.Samples), true, true, f.StepTime, f.SelectRange, f.Offset)
 	},
 	"delta": func(f FunctionArgs) (float64, *histogram.FloatHistogram, bool, warnings.Warnings, error) {
@@ -401,9 +398,6 @@ var rangeVectorFuncs = map[string]FunctionCall{
 	"increase": func(f FunctionArgs) (float64, *histogram.FloatHistogram, bool, warnings.Warnings, error) {
 		if f.Anchored || f.Smoothed {
 			return extendedRangeRate(f, true, false)
-		}
-		if len(f.Samples) < 2 {
-			return 0., nil, false, 0, nil
 		}
 		return extrapolatedRate(f.Samples, len(f.Samples), true, false, f.StepTime, f.SelectRange, f.Offset)
 	},
@@ -477,6 +471,16 @@ func extrapolatedRate(samples []Sample, numSamples int, isCounter, isRate bool, 
 		resultHistogram *histogram.FloatHistogram
 	)
 
+	if len(samples) == 0 {
+		return 0, nil, false, 0, nil
+	}
+	first := samples[0]
+	st := first.V.ST
+	hasBaseline := isCounter && first.V.H == nil && st != 0 && rangeStart < st && st < first.T
+	if numSamples < 2 && !hasBaseline {
+		return 0, nil, false, 0, nil
+	}
+
 	var fd, hd bool
 	for _, s := range samples {
 		hd = hd || s.V.H != nil
@@ -495,12 +499,11 @@ func extrapolatedRate(samples []Sample, numSamples int, isCounter, isRate bool, 
 	} else {
 		resultValue = samples[len(samples)-1].V.F - samples[0].V.F
 		if isCounter {
-			var lastValue float64
-			for _, sample := range samples {
-				if sample.V.F < lastValue {
-					resultValue += lastValue
+			for i, sample := range samples[1:] {
+				prev := samples[i]
+				if floatCounterReset(prev, sample) {
+					resultValue += prev.V.F
 				}
-				lastValue = sample.V.F
 			}
 		}
 	}
@@ -510,7 +513,10 @@ func extrapolatedRate(samples []Sample, numSamples int, isCounter, isRate bool, 
 	durationToEnd := float64(rangeEnd-samples[len(samples)-1].T) / 1000
 
 	sampledInterval := float64(samples[len(samples)-1].T-samples[0].T) / 1000
-	averageDurationBetweenSamples := sampledInterval / float64(numSamples-1)
+	var averageDurationBetweenSamples float64
+	if numSamples > 1 {
+		averageDurationBetweenSamples = sampledInterval / float64(numSamples-1)
+	}
 
 	// If samples are close enough to the (lower or upper) boundary of the
 	// range, we extrapolate the rate all the way to the boundary in
@@ -526,10 +532,15 @@ func extrapolatedRate(samples []Sample, numSamples int, isCounter, isRate bool, 
 
 	extrapolationThreshold := averageDurationBetweenSamples * 1.1
 
-	if durationToStart >= extrapolationThreshold {
+	if hasBaseline {
+		// Use the known start instead of extrapolating before the first sample.
+		durationToStart = 0
+		sampledInterval = float64(samples[len(samples)-1].T-st) / 1000
+		resultValue += first.V.F
+	} else if durationToStart >= extrapolationThreshold {
 		durationToStart = averageDurationBetweenSamples / 2
 	}
-	if isCounter {
+	if isCounter && !hasBaseline {
 		// Counters cannot be negative. If we have any slope at
 		// all (i.e. resultValue went up), we can extrapolate
 		// the zero point of the counter. If the duration to the
@@ -731,18 +742,10 @@ func extendedRate(samples []Sample, isCounter, isRate bool, stepTime int64, sele
 		}
 	}
 
-	var (
-		counterCorrection float64
-		lastValue         float64
-	)
+	var counterCorrection float64
 	if isCounter {
-		for i := firstPoint; i < len(samples); i++ {
-			sample := samples[i]
-			if sample.V.F < lastValue {
-				counterCorrection += lastValue
-			}
-			lastValue = sample.V.F
-		}
+		// Only xrate uses start timestamps, and only after baseline admission.
+		counterCorrection = floatCounterResetCorrection(samples[firstPoint:], isRate)
 	}
 	resultValue = samples[len(samples)-1].V.F - samples[firstPoint].V.F + counterCorrection
 
@@ -851,15 +854,20 @@ func extendedRangeRate(f FunctionArgs, isCounter, isRate bool) (float64, *histog
 	resultValue := right - left
 
 	if isCounter {
-		// Only samples strictly within the range need counter reset
-		// correction; the boundary helpers already handle the boundaries.
-		if samples[firstSampleIndex].T <= rangeStart {
-			firstSampleIndex++
+		if f.Smoothed {
+			// The boundary helpers already handle resets at interpolated edges.
+			if samples[firstSampleIndex].T <= rangeStart {
+				firstSampleIndex++
+			}
+			if samples[lastSampleIndex].T >= rangeEnd {
+				lastSampleIndex--
+			}
+			resultValue += correctForCounterResets(left, right, samples[firstSampleIndex:lastSampleIndex+1])
+		} else {
+			// An anchor is a real sample. Compare its timestamp and start, not
+			// the left edge of the requested range, with the next sample's start.
+			resultValue += floatCounterResetCorrection(samples[firstSampleIndex:lastSampleIndex+1], true)
 		}
-		if samples[lastSampleIndex].T >= rangeEnd {
-			lastSampleIndex--
-		}
-		resultValue += correctForCounterResets(left, right, samples[firstSampleIndex:lastSampleIndex+1])
 	}
 	if isRate {
 		resultValue /= float64(f.SelectRange) / 1000
@@ -1617,11 +1625,10 @@ func resets(points []Sample) float64 {
 		// Process a float sample if no histogram sample remains or its timestamp is earlier.
 		// Process a histogram sample if no float sample remains or its timestamp is earlier.
 		case iHistogram >= len(histogramPoints) || iFloat < len(floatPoints) && floatPoints[iFloat].T < histogramPoints[iHistogram].T:
-			curSample.V.F = floatPoints[iFloat].V.F
-			curSample.V.H = nil
+			curSample = floatPoints[iFloat]
 			iFloat++
 		case iFloat >= len(floatPoints) || iHistogram < len(histogramPoints) && floatPoints[iFloat].T > histogramPoints[iHistogram].T:
-			curSample.V.H = histogramPoints[iHistogram].V.H
+			curSample = histogramPoints[iHistogram]
 			iHistogram++
 		}
 		// Skip the comparison for the first sample, just initialize prevSample.
@@ -1631,7 +1638,7 @@ func resets(points []Sample) float64 {
 		}
 		switch {
 		case prevSample.V.H == nil && curSample.V.H == nil:
-			if curSample.V.F < prevSample.V.F {
+			if floatCounterReset(prevSample, curSample) {
 				count++
 			}
 		case prevSample.V.H != nil && curSample.V.H == nil, prevSample.V.H == nil && curSample.V.H != nil:
@@ -1645,6 +1652,30 @@ func resets(points []Sample) float64 {
 	}
 
 	return float64(count)
+}
+
+func floatCounterResetCorrection(samples []Sample, useStartTimestamps bool) float64 {
+	var correction float64
+	for i, curr := range samples[1:] {
+		prev := samples[i]
+		if curr.V.F < prev.V.F || (useStartTimestamps && floatStartTimestampReset(prev, curr)) {
+			correction += prev.V.F
+		}
+	}
+	return correction
+}
+
+func floatCounterReset(prev, curr Sample) bool {
+	return curr.V.F < prev.V.F || floatStartTimestampReset(prev, curr)
+}
+
+func floatStartTimestampReset(prev, curr Sample) bool {
+	st := curr.V.ST
+	if st == 0 || st == prev.V.ST || st >= curr.T || st < prev.T {
+		return false
+	}
+	// A start at the previous sample can be ambiguous if its own start was unknown.
+	return st > prev.T || (prev.V.ST != 0 && prev.V.ST < prev.T)
 }
 
 func linearRegression(Samples []Sample, interceptTime int64) (slope, intercept float64) {
