@@ -6,6 +6,7 @@ package binary
 import (
 	"context"
 	"fmt"
+	"math"
 	"sync"
 
 	"github.com/thanos-io/promql-engine/execution/model"
@@ -50,6 +51,7 @@ type vectorOperator struct {
 	hcOutputBase   []uint64
 	lcOutputBase   []uint64
 	lcOutputOffset []uint64
+	outputTs       []int64
 
 	lcJoinBuckets []*joinBucket
 	hcJoinBuckets []*joinBucket
@@ -408,6 +410,9 @@ func (o *vectorOperator) execBinaryArithmetic(ctx context.Context, lhs, rhs mode
 		switch {
 		case o.returnBool:
 			h = nil
+			if err := o.checkUniqueOutput(o.hcOutputBase[histogramID]+o.lcOutputOffset[jp.sid], ts); err != nil {
+				return err
+			}
 			if keep {
 				step.AppendSampleWithSizeHint(o.hcOutputBase[histogramID]+o.lcOutputOffset[jp.sid], 1.0, sampleHint)
 			} else {
@@ -418,6 +423,9 @@ func (o *vectorOperator) execBinaryArithmetic(ctx context.Context, lhs, rhs mode
 		}
 
 		if h != nil {
+			if err := o.checkUniqueOutput(o.hcOutputBase[histogramID]+o.lcOutputOffset[jp.sid], ts); err != nil {
+				return err
+			}
 			step.AppendHistogramWithSizeHint(o.hcOutputBase[histogramID]+o.lcOutputOffset[jp.sid], h, histogramHint)
 		}
 	}
@@ -451,6 +459,9 @@ func (o *vectorOperator) execBinaryArithmetic(ctx context.Context, lhs, rhs mode
 			if !keep {
 				continue
 			}
+			if err := o.checkUniqueOutput(o.hcOutputBase[sampleID]+o.lcOutputOffset[jp.sid], ts); err != nil {
+				return err
+			}
 			step.AppendHistogramWithSizeHint(o.hcOutputBase[sampleID]+o.lcOutputOffset[jp.sid], h, histogramHint)
 		} else {
 			val, _, keep, warn, err = o.computeBinaryPairing(hcs.Samples[i], jp.val, nil, nil)
@@ -469,6 +480,9 @@ func (o *vectorOperator) execBinaryArithmetic(ctx context.Context, lhs, rhs mode
 			} else if !keep {
 				continue
 			}
+			if err := o.checkUniqueOutput(o.hcOutputBase[sampleID]+o.lcOutputOffset[jp.sid], ts); err != nil {
+				return err
+			}
 			step.AppendSampleWithSizeHint(o.hcOutputBase[sampleID]+o.lcOutputOffset[jp.sid], val, sampleHint)
 		}
 	}
@@ -484,6 +498,19 @@ func (o *vectorOperator) newManyToManyMatchErrorOnLowCardSide(originalSampleId, 
 		labels = o.lhsSampleIDs
 	}
 	return newManyToManyMatchError(o.matching, labels[duplicateSampleId], labels[originalSampleId], side)
+}
+
+// checkUniqueOutput rejects two results with identical labels at the same step,
+// which group_left/group_right with absent include labels can produce.
+func (o *vectorOperator) checkUniqueOutput(idx uint64, ts int64) error {
+	if len(o.matching.Include) == 0 {
+		return nil
+	}
+	if o.outputTs[idx] == ts {
+		return errors.New("multiple matches for labels: grouping labels must ensure unique matches")
+	}
+	o.outputTs[idx] = ts
+	return nil
 }
 
 func (o *vectorOperator) newImplicitManyToOneError() error {
@@ -602,6 +629,10 @@ func (o *vectorOperator) initJoinTables(highCardSide, lowCardSide []labels.Label
 		o.lcOutputOffset = lcOutputOffset
 	}
 	o.series = h.ls
+	o.outputTs = make([]int64, len(h.ls))
+	for i := range o.outputTs {
+		o.outputTs[i] = math.MinInt64
+	}
 	o.hcOutputBase = hcOutputBase
 	o.lcJoinBuckets = lcJoinBuckets
 	o.hcJoinBuckets = hcJoinBuckets
