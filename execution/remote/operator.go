@@ -32,8 +32,8 @@ type Execution struct {
 	vectorSelector model.VectorOperator
 }
 
-func NewExecution(query promql.Query, queryRangeStart, queryRangeEnd time.Time, engineLabels []labels.Labels, opts *query.Options, _ storage.SelectHints) model.VectorOperator {
-	storage := newStorageFromQuery(query, opts, engineLabels)
+func NewExecution(query promql.Query, queryRangeStart, queryRangeEnd time.Time, opts *query.Options, _ storage.SelectHints) model.VectorOperator {
+	storage := newStorageFromQuery(query, opts)
 	oper := &Execution{
 		storage:         storage,
 		query:           query,
@@ -84,18 +84,16 @@ func (e *Execution) Samples() *stats.QuerySamples {
 type storageAdapter struct {
 	query promql.Query
 	opts  *query.Options
-	lbls  []labels.Labels
 
 	once   sync.Once
 	err    error
 	series []promstorage.SignedSeries
 }
 
-func newStorageFromQuery(query promql.Query, opts *query.Options, lbls []labels.Labels) *storageAdapter {
+func newStorageFromQuery(query promql.Query, opts *query.Options) *storageAdapter {
 	return &storageAdapter{
 		query: query,
 		opts:  opts,
-		lbls:  lbls,
 	}
 }
 
@@ -116,7 +114,7 @@ func (s *storageAdapter) executeQuery(ctx context.Context) {
 		warnings.AddToContext(w, ctx)
 	}
 	if result.Err != nil {
-		s.err = errors.Wrapf(result.Err, "remote exec error [%s]", s.lbls)
+		s.err = errors.Wrap(result.Err, "remote exec error")
 		return
 	}
 	switch val := result.Value.(type) {

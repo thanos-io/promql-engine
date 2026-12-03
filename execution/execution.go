@@ -438,7 +438,7 @@ func newRemoteExecution(ctx context.Context, e logicalplan.RemoteExecution, opts
 	// We need to set the lookback for the selector to 0 since the remote query already applies one lookback.
 	selectorOpts := *opts
 	selectorOpts.LookbackDelta = 0
-	remoteExec := remote.NewExecution(qry, e.QueryRangeStart, e.QueryRangeEnd, e.Engine.LabelSets(), &selectorOpts, hints)
+	remoteExec := remote.NewExecution(qry, e.QueryRangeStart, e.QueryRangeEnd, &selectorOpts, hints)
 	return exchange.NewConcurrent(model.WithID(remoteExec, logicalplan.NodeFingerprint(e)), 2, opts), nil
 }
 
