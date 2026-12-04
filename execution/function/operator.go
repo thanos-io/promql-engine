@@ -187,30 +187,24 @@ func (o *functionOperator) Next(ctx context.Context, buf []model.StepVector) (in
 
 	for batchIndex := range n {
 		vector := &buf[batchIndex]
-		i := 0
-		for i < len(vector.Samples) {
-			if v, ok := o.call(vector.Samples[i], nil, o.scalarPoints[batchIndex]...); ok {
-				vector.Samples[i] = v
-				i++
-			} else {
-				// This operator modifies samples directly in the input vector to avoid allocations.
-				// In case of an invalid output sample, we need to do an in-place removal of the input sample.
-				vector.RemoveSample(i)
+		j := 0
+		for i, f := range vector.Samples {
+			if v, ok := o.call(f, nil, o.scalarPoints[batchIndex]...); ok {
+				vector.Samples[j], vector.SampleIDs[j] = v, vector.SampleIDs[i]
+				j++
 			}
 		}
+		vector.Samples, vector.SampleIDs = vector.Samples[:j], vector.SampleIDs[:j]
 
-		i = 0
-		for i < len(vector.Histograms) {
-			v, ok := o.call(0., vector.Histograms[i], o.scalarPoints[batchIndex]...)
-			// This operator modifies samples directly in the input vector to avoid allocations.
-			// All current functions for histograms produce a float64 sample. It's therefore safe to
-			// always remove the input histogram so that it does not propagate to the output.
-			sampleID := vector.HistogramIDs[i]
-			vector.RemoveHistogram(i)
-			if ok {
-				vector.AppendSample(sampleID, v)
+		// All current functions for histograms produce a float64 sample. It's therefore safe to
+		// always remove the input histograms so that they do not propagate to the output.
+		for i, h := range vector.Histograms {
+			if v, ok := o.call(0., h, o.scalarPoints[batchIndex]...); ok {
+				vector.AppendSample(vector.HistogramIDs[i], v)
 			}
 		}
+		clear(vector.Histograms)
+		vector.Histograms, vector.HistogramIDs = vector.Histograms[:0], vector.HistogramIDs[:0]
 	}
 
 	return n, nil
