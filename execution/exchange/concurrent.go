@@ -58,6 +58,10 @@ func (c *concurrencyOperator) String() string {
 	return fmt.Sprintf("[concurrent(buff=%v)]", c.bufferSize)
 }
 
+func (c *concurrencyOperator) ReleaseSeries() {
+	model.ReleaseSeries(c.next)
+}
+
 func (c *concurrencyOperator) Series(ctx context.Context) ([]labels.Labels, error) {
 	series, err := c.next.Series(ctx)
 	if err != nil {
