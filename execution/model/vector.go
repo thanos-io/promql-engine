@@ -4,8 +4,6 @@
 package model
 
 import (
-	"slices"
-
 	"github.com/prometheus/prometheus/model/histogram"
 	"github.com/prometheus/prometheus/model/labels"
 )
@@ -72,11 +70,6 @@ func (s *StepVector) AppendSamples(ids []uint64, vals []float64) {
 	s.Samples = append(s.Samples, vals...)
 }
 
-func (s *StepVector) RemoveSample(index int) {
-	s.Samples = slices.Delete(s.Samples, index, index+1)
-	s.SampleIDs = slices.Delete(s.SampleIDs, index, index+1)
-}
-
 func (s *StepVector) AppendHistogram(histogramID uint64, h *histogram.FloatHistogram) {
 	s.HistogramIDs = append(s.HistogramIDs, histogramID)
 	s.Histograms = append(s.Histograms, h)
@@ -104,9 +97,4 @@ func (s *StepVector) AppendHistograms(histogramIDs []uint64, hs []*histogram.Flo
 	}
 	s.HistogramIDs = append(s.HistogramIDs, histogramIDs...)
 	s.Histograms = append(s.Histograms, hs...)
-}
-
-func (s *StepVector) RemoveHistogram(index int) {
-	s.Histograms = slices.Delete(s.Histograms, index, index+1)
-	s.HistogramIDs = slices.Delete(s.HistogramIDs, index, index+1)
 }
