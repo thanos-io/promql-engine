@@ -642,6 +642,11 @@ type statAcc struct {
 	hasValue bool
 	hasNaN   bool
 	warn     warnings.Warnings
+
+	// compensated selects Kahan compensated accumulation, which stddev_over_time
+	// and stdvar_over_time use in Prometheus. The stddev and stdvar aggregations
+	// there accumulate without compensation, so they can round differently.
+	compensated bool
 }
 
 func (s *statAcc) ValueType() ValueType {
@@ -673,6 +678,12 @@ func (s *statAcc) add(v float64) {
 		s.hasNaN = true
 		return
 	}
+	if !s.compensated {
+		delta := v - s.mean
+		s.mean += delta / s.count
+		s.value += delta * (v - s.mean)
+		return
+	}
 	delta := v - (s.mean + s.cMean)
 	s.mean, s.cMean = KahanSumInc(delta/s.count, s.mean, s.cMean)
 	s.value, s.cValue = KahanSumInc(delta*(v-(s.mean+s.cMean)), s.value, s.cValue)
@@ -689,8 +700,14 @@ type StdDevAcc struct {
 	statAcc
 }
 
+// NewStdDevAcc returns an accumulator for the stddev aggregation.
 func NewStdDevAcc() *StdDevAcc {
 	return &StdDevAcc{}
+}
+
+// NewStdDevOverTimeAcc returns an accumulator for stddev_over_time.
+func NewStdDevOverTimeAcc() *StdDevAcc {
+	return &StdDevAcc{statAcc: statAcc{compensated: true}}
 }
 
 func (s *StdDevAcc) Add(v float64, h *histogram.FloatHistogram) error {
@@ -710,8 +727,14 @@ type StdVarAcc struct {
 	statAcc
 }
 
+// NewStdVarAcc returns an accumulator for the stdvar aggregation.
 func NewStdVarAcc() *StdVarAcc {
 	return &StdVarAcc{}
+}
+
+// NewStdVarOverTimeAcc returns an accumulator for stdvar_over_time.
+func NewStdVarOverTimeAcc() *StdVarAcc {
+	return &StdVarAcc{statAcc: statAcc{compensated: true}}
 }
 
 func (s *StdVarAcc) Add(v float64, h *histogram.FloatHistogram) error {
