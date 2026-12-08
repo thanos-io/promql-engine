@@ -19,7 +19,9 @@ func (DetectHistogramStatsOptimizer) Optimize(plan Node, _ *query.Options) (Node
 			return
 		}
 
-		n.DecodeNativeHistogramStats = false
+		// timestamp(selector) is planned as a selector that returns sample
+		// timestamps, which need no histogram buckets either.
+		n.DecodeNativeHistogramStats = n.SelectTimestamp
 
 	pathLoop:
 		for i := len(parents) - 1; i >= 0; i-- { // Walk backwards up the path.
