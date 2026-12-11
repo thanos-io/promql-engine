@@ -1079,6 +1079,18 @@ or
 			end:   time.Unix(600, 0),
 		},
 		{
+			name: "bool comparison with group_left including __name__",
+			load: `load 30s
+			    foo{pod="a", code="500"} 1+1.1x30
+			    foo{pod="a", code="404"} 1+2.2x20
+			    foo{pod="b", code="500"} 4+3.4x60
+			    bar{pod="a"} 3+7.4x10
+			    bar{pod="b"} 8+6.1x30`,
+			query: `foo > bool on (pod) group_left (__name__) bar`,
+			start: time.Unix(0, 0),
+			end:   time.Unix(600, 0),
+		},
+		{
 			name: "binary operation with group_right and included labels",
 			load: `load 30s
 			    foo{method="get", code="500"} 1+1.1x30
