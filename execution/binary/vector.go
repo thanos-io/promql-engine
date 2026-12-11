@@ -97,6 +97,10 @@ func (o *vectorOperator) Series(ctx context.Context) ([]labels.Labels, error) {
 	return o.series, nil
 }
 
+func (o *vectorOperator) ReleaseSeries() {
+	o.series = nil
+}
+
 func (o *vectorOperator) Next(ctx context.Context, buf []model.StepVector) (int, error) {
 	select {
 	case <-ctx.Done():
@@ -209,6 +213,15 @@ func (o *vectorOperator) init(ctx context.Context) error {
 	for i := range o.rhsBuf {
 		o.rhsBuf[i].SampleIDs = make([]uint64, 0, rhsSeriesCount)
 		o.rhsBuf[i].Samples = make([]float64, 0, rhsSeriesCount)
+	}
+
+	// The high-card side is no longer needed; the low-card side stays for the many-to-many error.
+	if o.matching.Card == parser.CardOneToMany {
+		o.rhsSampleIDs = nil
+		model.ReleaseSeries(o.rhs)
+	} else {
+		o.lhsSampleIDs = nil
+		model.ReleaseSeries(o.lhs)
 	}
 
 	return nil

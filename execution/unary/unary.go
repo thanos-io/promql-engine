@@ -46,6 +46,10 @@ func (u *unaryNegation) Series(ctx context.Context) ([]labels.Labels, error) {
 	return u.series, nil
 }
 
+func (u *unaryNegation) ReleaseSeries() {
+	u.series = nil
+}
+
 func (u *unaryNegation) loadSeries(ctx context.Context) error {
 	var err error
 	u.once.Do(func() {
@@ -59,6 +63,7 @@ func (u *unaryNegation) loadSeries(ctx context.Context) error {
 			lbls := series[i].DropReserved(schema.IsMetadataLabel)
 			u.series[i] = lbls
 		}
+		model.ReleaseSeries(u.next)
 	})
 	return err
 }
