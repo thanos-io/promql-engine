@@ -58,11 +58,61 @@ func TestDetectHistogramStatsOptimizer(t *testing.T) {
 			expr: `histogram_count(histogram_stdvar(metric) * metric)`,
 			want: []bool{false, true},
 		},
+		{
+			name: "timestamp needs no buckets",
+			expr: `timestamp(metric)`,
+			want: []bool{true},
+		},
+		{
+			name: "timestamp of an expression needs no buckets",
+			expr: `timestamp(-metric)`,
+			want: []bool{true},
+		},
+		{
+			name: "timestamp under a subquery needs buckets",
+			expr: `max_over_time(timestamp(metric)[5m:1m])`,
+			want: []bool{false},
+		},
+		{
+			name: "start_timestamp needs no buckets",
+			expr: `start_timestamp(metric)`,
+			want: []bool{true},
+		},
+		{
+			name: "absent needs no buckets",
+			expr: `absent(metric)`,
+			want: []bool{true},
+		},
+		{
+			name: "changes compares whole histograms",
+			expr: `histogram_count(changes(metric[5m]))`,
+			want: []bool{false},
+		},
+		{
+			name: "count_values renders whole histograms",
+			expr: `count_values("value", histogram_count(metric))`,
+			want: []bool{false},
+		},
+		{
+			name: "equality compares whole histograms",
+			expr: `histogram_count(metric == metric)`,
+			want: []bool{false, false},
+		},
+		{
+			name: "inequality compares whole histograms",
+			expr: `histogram_count(metric != metric)`,
+			want: []bool{false, false},
+		},
+		{
+			name: "arithmetic keeps skipping buckets",
+			expr: `histogram_count(metric * metric)`,
+			want: []bool{true, true},
+		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			expr, err := parser.NewParser(parser.Options{}).ParseExpr(tc.expr)
+			expr, err := parser.NewParser(parser.Options{EnableExperimentalFunctions: true}).ParseExpr(tc.expr)
 			testutil.Ok(t, err)
 
 			plan, err := NewFromAST(expr, &query.Options{}, PlanOptions{})
