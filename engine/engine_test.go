@@ -1136,6 +1136,14 @@ or
 			query: `foo + on (code) bar`,
 		},
 		{
+			name: "group_left include label absent on one side collides",
+			load: `load 15s
+			    a{g="1",u="x"} 1+0x4
+			    a{g="1",u="y"} 2+0x4
+			    b{g="1"} 5+0x4`,
+			query: `a + on(g) group_left(u) b`,
+		},
+		{
 			name: "binary operation with many-to-many matching lhs high card",
 			load: `load 30s
 			    foo{code="200", method="get"} 1+1x20
