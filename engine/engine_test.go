@@ -3894,6 +3894,26 @@ count_values without () (
 			queryTime: time.Unix(44, 0),
 		},
 		{
+			name: "stdvar aggregation rounding affects equality",
+			load: `load 30s
+			    http_requests_total{pod="nginx-1"} 0.1 0.1 0.1
+			    http_requests_total{pod="nginx-2"} 0.2 0.2 0.2
+			    http_requests_total{pod="nginx-3"} 0.01 0.01 0.01
+			    samples_total 0.1 0.2 0.01`,
+			query:     `stdvar(http_requests_total) == bool stdvar_over_time(samples_total[2m])`,
+			queryTime: time.Unix(60, 0),
+		},
+		{
+			name: "stddev aggregation rounding affects equality",
+			load: `load 30s
+			    http_requests_total{pod="nginx-1"} 0.1 0.1 0.1
+			    http_requests_total{pod="nginx-2"} 0.2 0.2 0.2
+			    http_requests_total{pod="nginx-3"} 0.02 0.02 0.02
+			    samples_total 0.1 0.2 0.02`,
+			query:     `stddev(http_requests_total) == bool stddev_over_time(samples_total[2m])`,
+			queryTime: time.Unix(60, 0),
+		},
+		{
 			name: "sum evaluates to -0 fuzz",
 			load: `load 30s
 			    http_requests_total{pod="nginx-2", route="/"}  0`,
