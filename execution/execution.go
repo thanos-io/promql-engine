@@ -19,7 +19,6 @@ package execution
 import (
 	"context"
 	"fmt"
-	"slices"
 	"sort"
 	"time"
 
@@ -99,6 +98,8 @@ func newOperator(ctx context.Context, expr logicalplan.Node, storage storage.Sca
 		return newRemoteExecution(ctx, e, opts, hints)
 	case *logicalplan.CheckDuplicateLabels:
 		return newDuplicateLabelCheck(ctx, e, storage, opts, hints)
+	case *logicalplan.RelabelChain:
+		return newRelabelChain(ctx, e, storage, opts, hints)
 	case logicalplan.Noop:
 		return noop.NewOperator(opts), nil
 	case logicalplan.UserDefinedExpr:
@@ -124,42 +125,22 @@ func newVectorSelector(ctx context.Context, e *logicalplan.VectorSelector, scann
 	return model.WithID(op, logicalplan.NodeFingerprint(e)), nil
 }
 
-// collectRelabelChain returns the relabel calls above call, innermost-first,
-// and the child they sit on.
-func collectRelabelChain(call *logicalplan.FunctionCall) ([]*logicalplan.FunctionCall, logicalplan.Node) {
-	calls := []*logicalplan.FunctionCall{call}
-	inner := call.Args[0]
-	current := inner
-	for {
-		if check, ok := current.(*logicalplan.CheckDuplicateLabels); ok {
-			current = check.Expr
-			continue
-		}
-		next, ok := current.(*logicalplan.FunctionCall)
-		if !ok || !function.IsRelabelFunc(next.Func.Name) {
-			break
-		}
-		calls = append(calls, next)
-		inner = next.Args[0]
-		current = inner
+func newRelabelChain(ctx context.Context, e *logicalplan.RelabelChain, scanners storage.Scanners, opts *query.Options, hints promstorage.SelectHints) (model.VectorOperator, error) {
+	hints.Func = e.Rules[0].Func
+	hints.Grouping = nil
+	hints.By = false
+
+	next, err := newOperator(ctx, e.Expr, scanners, opts, hints)
+	if err != nil {
+		return nil, err
 	}
-	slices.Reverse(calls)
-	return calls, inner
+	return function.NewRelabelOperator(next, e.Rules, opts), nil
 }
 
 func newCall(ctx context.Context, e *logicalplan.FunctionCall, scanners storage.Scanners, opts *query.Options, hints promstorage.SelectHints) (model.VectorOperator, error) {
 	hints.Func = e.Func.Name
 	hints.Grouping = nil
 	hints.By = false
-
-	if function.IsRelabelFunc(e.Func.Name) {
-		calls, inner := collectRelabelChain(e)
-		next, err := newOperator(ctx, inner, scanners, opts, hints)
-		if err != nil {
-			return nil, err
-		}
-		return function.NewRelabelOperator(next, calls, opts), nil
-	}
 
 	if e.Func.Name == "absent_over_time" {
 		return newAbsentOverTimeOperator(ctx, e, scanners, opts, hints)

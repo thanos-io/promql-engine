@@ -20,58 +20,29 @@ import (
 	"github.com/prometheus/prometheus/model/labels"
 )
 
-func IsRelabelFunc(name string) bool {
-	return name == "label_replace" || name == "label_join"
-}
-
-func unwrapString(arg logicalplan.Node) (string, error) {
-	s, err := logicalplan.UnwrapString(arg)
-	if err != nil {
-		return "", errors.Wrap(err, "unable to unwrap string argument")
-	}
-	return s, nil
-}
-
-func compiledRuleFromCall(call *logicalplan.FunctionCall) (compiledRule, error) {
-	dst, err := unwrapString(call.Args[1])
-	if err != nil {
-		return compiledRule{}, err
-	}
+func compileRule(rule logicalplan.RelabelRule) (compiledRule, error) {
+	dst := rule.Dst()
 	if !prommodel.UTF8Validation.IsValidLabelName(dst) {
-		return compiledRule{}, errors.Newf("invalid destination label name in %s: %s", call.Func.Name, dst)
+		return compiledRule{}, errors.Newf("invalid destination label name in %s: %s", rule.Func, dst)
 	}
-	rule := compiledRule{funcName: call.Func.Name, dst: dst}
+	compiled := compiledRule{funcName: rule.Func, dst: dst}
 
-	switch call.Func.Name {
+	switch rule.Func {
 	case "label_replace":
-		if rule.repl, err = unwrapString(call.Args[2]); err != nil {
-			return compiledRule{}, err
-		}
-		if rule.src, err = unwrapString(call.Args[3]); err != nil {
-			return compiledRule{}, err
-		}
-		regex, err := unwrapString(call.Args[4])
-		if err != nil {
-			return compiledRule{}, err
-		}
-		if rule.regex, err = regexp.Compile("^(?:" + regex + ")$"); err != nil {
+		compiled.repl = rule.Args[1]
+		compiled.src = rule.Args[2]
+		regex := rule.Args[3]
+		var err error
+		if compiled.regex, err = regexp.Compile("^(?:" + regex + ")$"); err != nil {
 			return compiledRule{}, errors.Newf("invalid regular expression in label_replace(): %s", regex)
 		}
 	case "label_join":
-		if rule.sep, err = unwrapString(call.Args[2]); err != nil {
-			return compiledRule{}, err
-		}
-		for _, arg := range call.Args[3:] {
-			src, err := unwrapString(arg)
-			if err != nil {
-				return compiledRule{}, err
-			}
-			rule.srcs = append(rule.srcs, src)
-		}
+		compiled.sep = rule.Args[1]
+		compiled.srcs = rule.Args[2:]
 	default:
-		return compiledRule{}, errors.Newf("not a relabel function: %s", call.Func.Name)
+		return compiledRule{}, errors.Newf("not a relabel function: %s", rule.Func)
 	}
-	return rule, nil
+	return compiled, nil
 }
 
 type compiledRule struct {
@@ -90,7 +61,7 @@ type compiledRule struct {
 
 type relabelOperator struct {
 	next  model.VectorOperator
-	calls []*logicalplan.FunctionCall
+	rules []logicalplan.RelabelRule
 
 	once   sync.Once
 	series []labels.Labels
@@ -98,28 +69,28 @@ type relabelOperator struct {
 
 func NewRelabelOperator(
 	next model.VectorOperator,
-	calls []*logicalplan.FunctionCall,
+	rules []logicalplan.RelabelRule,
 	opts *query.Options,
 ) model.VectorOperator {
-	oper := &relabelOperator{next: next, calls: calls}
+	oper := &relabelOperator{next: next, rules: rules}
 	return telemetry.NewOperator(telemetry.NewTelemetry(oper, opts), oper)
 }
 
-func compileRules(calls []*logicalplan.FunctionCall) ([]compiledRule, error) {
-	rules := make([]compiledRule, 0, len(calls))
-	for _, call := range calls {
-		rule, err := compiledRuleFromCall(call)
+func compileRules(rules []logicalplan.RelabelRule) ([]compiledRule, error) {
+	compiled := make([]compiledRule, 0, len(rules))
+	for _, rule := range rules {
+		c, err := compileRule(rule)
 		if err != nil {
 			return nil, err
 		}
-		rules = append(rules, rule)
+		compiled = append(compiled, c)
 	}
-	return rules, nil
+	return compiled, nil
 }
 
 func (o *relabelOperator) String() string {
-	if len(o.calls) > 1 {
-		return fmt.Sprintf("[relabel] %d rules", len(o.calls))
+	if len(o.rules) > 1 {
+		return fmt.Sprintf("[relabel] %d rules", len(o.rules))
 	}
 	return "[relabel]"
 }
@@ -143,7 +114,7 @@ func (o *relabelOperator) loadSeries(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	rules, err := compileRules(o.calls)
+	rules, err := compileRules(o.rules)
 	if err != nil {
 		return err
 	}

@@ -196,6 +196,39 @@ func (q *querierCloseChecker) Close() error {
 
 // TestQuerierClosedAfterQueryClosed tests that the querier is only closed
 // after the query is closed.
+func TestRelabelChainDuplicateLabels(t *testing.T) {
+	t.Parallel()
+	store := teststorage.LoadedStorage(t, `load 1m
+		f1{job="api"} 2 2 2
+		f2{job="api"} 4 4 4
+	`)
+	defer store.Close()
+
+	ng := engine.New(engine.Opts{Timeout: time.Minute})
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		expr string
+	}{
+		{name: "collides at the inner call", expr: `sum(label_replace(label_replace({__name__=~"f1|f2"}, "__name__", "", "__name__", ".*"), "x", "1", "job", ".*"))`},
+		{name: "collides at the outer call", expr: `sum(label_replace(label_replace({__name__=~"f1|f2"}, "x", "1", "job", ".*"), "__name__", "", "__name__", ".*"))`},
+		{name: "colliding input", expr: `sum(label_replace(label_replace(-{__name__=~"f1|f2"}, "x", "1", "job", ".*"), "y", "2", "x", ".*"))`},
+		{name: "mixed chain collides", expr: `sum(label_join(label_replace({__name__=~"f1|f2"}, "__name__", "", "__name__", ".*"), "x", "-", "job"))`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			instant, err := ng.NewInstantQuery(ctx, store, nil, tc.expr, time.Unix(60, 0))
+			testutil.Ok(t, err)
+			defer instant.Close()
+			testutil.Assert(t, errors.Is(instant.Exec(ctx).Err, extlabels.ErrDuplicateLabelSet))
+
+			rng, err := ng.NewRangeQuery(ctx, store, nil, tc.expr, time.Unix(0, 0), time.Unix(120, 0), time.Minute)
+			testutil.Ok(t, err)
+			defer rng.Close()
+			testutil.Assert(t, errors.Is(rng.Exec(ctx).Err, extlabels.ErrDuplicateLabelSet))
+		})
+	}
+}
+
 func TestDuplicateLabels(t *testing.T) {
 	t.Parallel()
 	store := teststorage.LoadedStorage(t, `load 1m
@@ -231,10 +264,6 @@ func TestDuplicateLabels(t *testing.T) {
 		{name: "aggregation must not hide float collision", expr: `sum(-{__name__=~"f1|f2"})`, internal: true},
 		{name: "aggregation must not hide histogram collision", expr: `sum(-{__name__=~"h1|h2"})`, internal: true},
 		{name: "aggregation must not hide mixed collision", expr: `sum(-{__name__=~"f1|h1"})`, internal: true},
-		{name: "relabel chain collides at the inner call", expr: `label_replace(label_replace({__name__=~"f1|f2"}, "__name__", "", "__name__", ".*"), "x", "1", "job", ".*")`},
-		{name: "relabel chain collides at the outer call", expr: `label_replace(label_replace({__name__=~"f1|f2"}, "x", "1", "job", ".*"), "__name__", "", "__name__", ".*")`},
-		{name: "relabel chain over colliding input", expr: `label_replace(label_replace(-{__name__=~"f1|f2"}, "x", "1", "job", ".*"), "y", "2", "x", ".*")`},
-		{name: "mixed relabel chain collides", expr: `label_join(label_replace({__name__=~"f1|f2"}, "__name__", "", "__name__", ".*"), "x", "-", "job")`},
 	} {
 		for _, batchSize := range []int64{0, 1, 2} {
 			for _, concurrency := range []int{1, 2} {
