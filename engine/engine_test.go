@@ -2795,6 +2795,42 @@ func TestWarningsPlanCreation(t *testing.T) {
 
 }
 
+// TestBinaryMatchingErrorMessages checks that binary matching errors have the
+// same messages as in Prometheus, which TestQueriesAgainstOldEngine does not
+// compare.
+func TestBinaryMatchingErrorMessages(t *testing.T) {
+	t.Parallel()
+	load := `load 30s
+	    a{p="1"} 1
+	    u{__type__="counter", p="1"} 1
+	    u{__type__="gauge", p="1"} 1
+	    b{p="1"} 3`
+	cases := []string{
+		`a + u`,
+		`u bitand ignoring() group_left b`,
+	}
+	storage := teststorage.LoadedStorage(t, load)
+	defer storage.Close()
+	opts := engine.Opts{Timeout: time.Hour, MaxSamples: 1e10}
+	for _, query := range cases {
+		t.Run(query, func(t *testing.T) {
+			ctx := context.Background()
+			oldQ, err := promql.NewEngine(prometheusEngineOpts(opts)).NewInstantQuery(ctx, storage, nil, query, time.Unix(0, 0))
+			testutil.Ok(t, err)
+			defer oldQ.Close()
+			oldResult := oldQ.Exec(ctx)
+			testutil.NotOk(t, oldResult.Err)
+
+			newQ, err := engine.New(opts).NewInstantQuery(ctx, storage, nil, query, time.Unix(0, 0))
+			testutil.Ok(t, err)
+			defer newQ.Close()
+			newResult := newQ.Exec(ctx)
+			testutil.NotOk(t, newResult.Err)
+			testutil.Equals(t, oldResult.Err.Error(), newResult.Err.Error())
+		})
+	}
+}
+
 func TestEdgeCases(t *testing.T) {
 	t.Parallel()
 	testCases := []struct {

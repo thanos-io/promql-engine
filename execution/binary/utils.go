@@ -11,6 +11,7 @@ import (
 	"github.com/thanos-io/promql-engine/compute"
 	"github.com/thanos-io/promql-engine/warnings"
 
+	prommodel "github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/histogram"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/promql/parser"
@@ -42,7 +43,14 @@ func newManyToManyMatchError(matching *parser.VectorMatching, original, duplicat
 }
 
 func (e *errManyToManyMatch) Error() string {
-	group := e.original.MatchLabels(e.matching.On, e.matching.MatchingLabels...)
+	names := e.matching.MatchingLabels
+	if !e.matching.On {
+		// Like Prometheus, the group shows neither the metric name nor the
+		// __type__ and __unit__ metadata labels, which never take part in
+		// default or ignoring() matching.
+		names = append([]string{prommodel.MetricNameLabel, prommodel.MetricTypeLabel, prommodel.MetricUnitLabel}, names...)
+	}
+	group := e.original.MatchLabels(e.matching.On, names...)
 	// The choice of which series is reported as "original" vs "duplicate" is
 	// driven by upstream StepVector / map iteration order and is therefore
 	// non-deterministic across runs. Sort the rendered label-set strings so

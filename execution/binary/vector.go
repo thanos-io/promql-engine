@@ -6,6 +6,7 @@ package binary
 import (
 	"context"
 	"fmt"
+	"math"
 	"sync"
 
 	"github.com/thanos-io/promql-engine/execution/model"
@@ -54,6 +55,12 @@ type vectorOperator struct {
 
 	lcJoinBuckets []*joinBucket
 	hcJoinBuckets []*joinBucket
+
+	// For group_left and group_right, the step at which each output series
+	// was last produced and the join bucket that produced it, to detect two
+	// high card series of one match group that give the same result labels.
+	outputTs     []int64
+	outputBucket []*joinBucket
 
 	lhsBuf []model.StepVector
 	rhsBuf []model.StepVector
@@ -398,6 +405,9 @@ func (o *vectorOperator) execBinaryArithmetic(ctx context.Context, lhs, rhs mode
 			warnings.AddToContext(err, ctx)
 			continue
 		}
+		if err := o.checkUniqueGroupedMatch(o.hcOutputBase[histogramID]+o.lcOutputOffset[jp.sid], jp, ts); err != nil {
+			return err
+		}
 		if warn != 0 {
 			emitBinaryOpWarnings(ctx, warn, o.opType)
 			// For incompatible types, skip entirely - don't produce any output
@@ -443,6 +453,9 @@ func (o *vectorOperator) execBinaryArithmetic(ctx context.Context, lhs, rhs mode
 				warnings.AddToContext(err, ctx)
 				continue
 			}
+			if err := o.checkUniqueGroupedMatch(o.hcOutputBase[sampleID]+o.lcOutputOffset[jp.sid], jp, ts); err != nil {
+				return err
+			}
 			if warn != 0 {
 				emitBinaryOpWarnings(ctx, warn, o.opType)
 				if warn&warnings.WarnIncompatibleTypesInBinOp != 0 {
@@ -458,6 +471,9 @@ func (o *vectorOperator) execBinaryArithmetic(ctx context.Context, lhs, rhs mode
 			if err != nil {
 				warnings.AddToContext(err, ctx)
 				continue
+			}
+			if err := o.checkUniqueGroupedMatch(o.hcOutputBase[sampleID]+o.lcOutputOffset[jp.sid], jp, ts); err != nil {
+				return err
 			}
 			if warn != 0 {
 				emitBinaryOpWarnings(ctx, warn, o.opType)
@@ -603,9 +619,31 @@ func (o *vectorOperator) initJoinTables(highCardSide, lowCardSide []labels.Label
 		o.lcOutputOffset = lcOutputOffset
 	}
 	o.series = h.ls
+	if o.matching.Card == parser.CardManyToOne || o.matching.Card == parser.CardOneToMany {
+		o.outputTs = make([]int64, len(o.series))
+		for i := range o.outputTs {
+			o.outputTs[i] = math.MinInt64
+		}
+		o.outputBucket = make([]*joinBucket, len(o.series))
+	}
 	o.hcOutputBase = hcOutputBase
 	o.lcJoinBuckets = lcJoinBuckets
 	o.hcJoinBuckets = hcJoinBuckets
+}
+
+// checkUniqueGroupedMatch returns an error if, at step ts, the join bucket jp
+// already produced the output series id. Like Prometheus, with group_left or
+// group_right the grouping labels must give each match a unique result.
+func (o *vectorOperator) checkUniqueGroupedMatch(id uint64, jp *joinBucket, ts int64) error {
+	if o.outputTs == nil {
+		return nil
+	}
+	if o.outputTs[id] == ts && o.outputBucket[id] == jp {
+		return errors.New("multiple matches for labels: grouping labels must ensure unique matches")
+	}
+	o.outputTs[id] = ts
+	o.outputBucket[id] = jp
+	return nil
 }
 
 type joinHelper struct {
