@@ -12,6 +12,7 @@ import (
 
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/promql/parser"
+	"github.com/prometheus/prometheus/schema"
 	"github.com/prometheus/prometheus/util/annotations"
 )
 
@@ -89,6 +90,11 @@ func propagateMatchers(binOp *Binary) {
 	labelRequired := func(label string) bool {
 		if label == labels.MetricName {
 			return false
+		}
+		if schema.IsMetadataLabel(label) {
+			// Default and ignoring() matching never compare __type__ and
+			// __unit__, so only an explicit on() requires them.
+			return vm != nil && vm.On && slices.Contains(vm.MatchingLabels, label)
 		}
 		if vm == nil {
 			return true
