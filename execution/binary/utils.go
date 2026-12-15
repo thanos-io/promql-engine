@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/thanos-io/promql-engine/compute"
 	"github.com/thanos-io/promql-engine/warnings"
 
 	"github.com/prometheus/prometheus/model/histogram"
@@ -99,7 +100,7 @@ func binOp(op parser.ItemType, lhs, rhs float64, hlhs, hrhs *histogram.FloatHist
 			case parser.ATAN2:
 				return math.Atan2(lhs, rhs), nil, true, 0, nil
 			case parser.BITAND, parser.BITOR, parser.BITXOR:
-				return bitwiseBinOp(op, lhs, rhs), nil, true, 0, nil
+				return compute.BitwiseBinOp(op, lhs, rhs), nil, true, 0, nil
 			case parser.TRIM_LOWER, parser.TRIM_UPPER:
 				return 0, nil, false, warnings.WarnIncompatibleTypesInBinOp, nil
 			}
@@ -170,26 +171,6 @@ func binOp(op parser.ItemType, lhs, rhs float64, hlhs, hrhs *histogram.FloatHist
 		}
 	}
 	return 0, nil, false, 0, nil
-}
-
-// bitwiseBinOp evaluates a bitwise operation on nonnegative integers that a
-// float64 represents exactly. Like Prometheus, any other operand gives NaN
-// instead of being truncated or rounded to an integer.
-func bitwiseBinOp(op parser.ItemType, lhs, rhs float64) float64 {
-	const maxSafeInteger = 1<<53 - 1
-	if lhs < 0 || rhs < 0 || lhs > maxSafeInteger || rhs > maxSafeInteger ||
-		math.IsNaN(lhs) || math.IsNaN(rhs) || math.Trunc(lhs) != lhs || math.Trunc(rhs) != rhs {
-		return math.NaN()
-	}
-	l, r := uint64(lhs), uint64(rhs)
-	switch op {
-	case parser.BITAND:
-		return float64(l & r)
-	case parser.BITOR:
-		return float64(l | r)
-	default: // parser.BITXOR
-		return float64(l ^ r)
-	}
 }
 
 // emitBinaryOpWarnings emits warnings for binary operation side effects.
