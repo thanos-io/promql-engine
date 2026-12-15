@@ -13,6 +13,7 @@ import (
 	"github.com/thanos-io/promql-engine/query"
 
 	"github.com/prometheus/prometheus/model/labels"
+	"github.com/prometheus/prometheus/schema"
 )
 
 type absentOperator struct {
@@ -66,7 +67,9 @@ func (o *absentOperator) loadSeries() {
 		has := make(map[string]bool)
 		b := labels.NewBuilder(labels.EmptyLabels())
 		for _, l := range lm {
-			if l.Name == labels.MetricName {
+			// Like Prometheus, the output keeps neither the metric name nor
+			// the __type__ and __unit__ metadata labels.
+			if schema.IsMetadataLabel(l.Name) {
 				continue
 			}
 			if l.Type == labels.MatchEqual && !has[l.Name] {
