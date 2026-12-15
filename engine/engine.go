@@ -96,8 +96,9 @@ type Opts struct {
 	// and aggregations. Defaults to false.
 	EnableExperimentalFunctions bool
 
-	// EnableUnquotedUTF8Names allows Unicode letters and non-leading dots in unquoted
-	// metric and label names, like Prometheus' promql-unquoted-utf8-names feature.
+	// EnableUnquotedUTF8Names prints metric and label names with Unicode letters
+	// and dots unquoted, like Prometheus' promql-unquoted-utf8-names feature.
+	// The parser accepts such unquoted names whether or not it is set.
 	// Defaults to false.
 	EnableUnquotedUTF8Names bool
 
