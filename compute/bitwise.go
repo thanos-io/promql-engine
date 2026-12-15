@@ -4,6 +4,7 @@
 package compute
 
 import (
+	"fmt"
 	"math"
 
 	"github.com/prometheus/prometheus/promql/parser"
@@ -24,7 +25,8 @@ func BitwiseBinOp(op parser.ItemType, lhs, rhs float64) float64 {
 		return float64(l & r)
 	case parser.BITOR:
 		return float64(l | r)
-	default: // parser.BITXOR
+	case parser.BITXOR:
 		return float64(l ^ r)
 	}
+	panic(fmt.Errorf("operator %q is not a bitwise operator", op))
 }
