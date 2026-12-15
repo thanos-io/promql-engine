@@ -15,6 +15,7 @@ import (
 
 	"github.com/cespare/xxhash/v2"
 	"github.com/efficientgo/core/errors"
+	prommodel "github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/histogram"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/promql/parser"
@@ -663,7 +664,8 @@ func signatureFunc(on bool, names ...string) func(labels.Labels) uint64 {
 			return xxhash.Sum64(lset.BytesWithLabels(b, names...))
 		}
 	}
-	names = append([]string{labels.MetricName}, names...)
+	// Like __name__, the __type__ and __unit__ metadata labels never take part in matching.
+	names = append([]string{labels.MetricName, prommodel.MetricTypeLabel, prommodel.MetricUnitLabel}, names...)
 	slices.Sort(names)
 	return func(lset labels.Labels) uint64 {
 		return xxhash.Sum64(lset.BytesWithoutLabels(b, names...))

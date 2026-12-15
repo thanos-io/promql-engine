@@ -2550,6 +2550,42 @@ or
 			end:           time.UnixMilli(120500),
 			step:          1500 * time.Millisecond,
 		},
+		{
+			name: "ignoring matching drops type and unit labels",
+			load: `load 30s
+			    http_requests_total{__type__="counter", __unit__="requests", pod="nginx-1", env="prod"} 1+1x40
+			    http_requests_capacity{__type__="gauge", pod="nginx-1", env="dev"} 100+1x40`,
+			query: `http_requests_total / ignoring(env) http_requests_capacity`,
+		},
+		{
+			name: "default matching ignores type and unit labels",
+			load: `load 30s
+			    http_requests_total{__type__="counter", pod="nginx-1"} 1+1x40
+			    http_requests_capacity{__type__="gauge", pod="nginx-1"} 100+1x40`,
+			query: `http_requests_total / http_requests_capacity`,
+		},
+		{
+			name: "without grouping drops type and unit labels",
+			load: `load 30s
+			    http_requests_total{__type__="counter", __unit__="requests", pod="nginx-1"} 1+1x40
+			    http_requests_total{__type__="gauge", pod="nginx-1"} 2+2x40
+			    http_requests_total{pod="nginx-2"} 3+3x40`,
+			query: `sum without (pod) (http_requests_total)`,
+		},
+		{
+			name: "count_values without drops type and unit labels",
+			load: `load 30s
+			    http_requests_total{__type__="counter", __unit__="requests", pod="nginx-1"} 1x40
+			    http_requests_total{__type__="gauge", pod="nginx-2"} 1x40`,
+			query: `count_values without (pod) ("value", http_requests_total)`,
+		},
+		{
+			name: "topk without keeps input labels",
+			load: `load 30s
+			    http_requests_total{__type__="counter", pod="nginx-1"} 1+1x40
+			    http_requests_total{__type__="gauge", pod="nginx-2"} 2+2x40`,
+			query: `topk without (pod) (1, http_requests_total)`,
+		},
 	}
 
 	disableOptimizerOpts := []bool{true, false}
