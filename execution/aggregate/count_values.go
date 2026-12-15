@@ -17,6 +17,7 @@ import (
 	"github.com/efficientgo/core/errors"
 	prommodel "github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
+	"github.com/prometheus/prometheus/schema"
 )
 
 type countValuesOperator struct {
@@ -141,6 +142,12 @@ func (c *countValuesOperator) initSeriesOnce(ctx context.Context) error {
 	counts := make([]map[int]int, 0)
 	series := make([]labels.Labels, 0)
 
+	// Like Prometheus, the value label is set before grouping, so without()
+	// drops it if it lists it or if it is a metadata label. Setting it to the
+	// empty string deletes it.
+	_, inGrouping := labelsMap[c.param]
+	dropValueLabel := !c.by && (inGrouping || schema.IsMetadataLabel(c.param))
+
 	b := labels.NewBuilder(labels.EmptyLabels())
 	for {
 		select {
@@ -185,6 +192,9 @@ func (c *countValuesOperator) initSeriesOnce(ctx context.Context) error {
 				b.Reset(hashToBucketLabels[hash])
 				for f, count := range counts {
 					// TODO: Probably we should issue a warning if we override a label here
+					if dropValueLabel {
+						f = ""
+					}
 					lbls := b.Set(c.param, f).Labels()
 					hash := lbls.Hash()
 					outputId, ok := hashToOutputId[hash]
