@@ -47,20 +47,23 @@ type vectorOperator struct {
 	rhsSampleIDs []labels.Labels
 
 	// output series indices, keyed by input series id.
-	// arithmetic: output is hcOutputBase[hc]+lcOutputOffset[lc] (offset is 0
-	// without group_left/group_right includes). "or": rhs uses lcOutputBase.
+	// "and", "or" and "unless": output is hcOutputBase[hc]; "or" gives the
+	// rhs lcOutputBase. Arithmetic and comparisons: the pairing of hc with lc
+	// is pair hcOutputBase[hc]+lcOutputOffset[lc] (offset is 0 without
+	// group_left/group_right includes), and its output is pairOutput[pair].
 	hcOutputBase   []uint64
 	lcOutputBase   []uint64
 	lcOutputOffset []uint64
+	pairOutput     []uint64
+
+	// For group_left and group_right, the uniqueness slot of each pair whose
+	// result labels another pair of its match group also gives (0 for the
+	// others), and the step at which each slot last produced a result.
+	pairSlot []uint32
+	slotTs   []int64
 
 	lcJoinBuckets []*joinBucket
 	hcJoinBuckets []*joinBucket
-
-	// For group_left and group_right, the step at which each output series
-	// was last produced and the join bucket that produced it, to detect two
-	// high card series of one match group that give the same result labels.
-	outputTs     []int64
-	outputBucket []*joinBucket
 
 	lhsBuf []model.StepVector
 	rhsBuf []model.StepVector
@@ -186,11 +189,14 @@ func (o *vectorOperator) init(ctx context.Context) error {
 	}()
 
 	lowCardSide, err := o.rhs.Series(ctx)
+	// Wait for the lhs even when the rhs failed, so that it no longer runs
+	// when the query returns.
+	lerr := <-errChan
 	if err != nil {
 		return err
 	}
-	if err := <-errChan; err != nil {
-		return err
+	if lerr != nil {
+		return lerr
 	}
 	o.lhsSampleIDs = highCardSide
 	o.rhsSampleIDs = lowCardSide
@@ -388,12 +394,6 @@ func (o *vectorOperator) execBinaryArithmetic(ctx context.Context, lhs, rhs mode
 		if jp.ats != ts {
 			continue
 		}
-		// Hash collisions on the high card side are expected except if a one-to-one
-		// matching was requested and we have an implicit many-to-one match instead.
-		if jp.bts == ts && o.matching.Card == parser.CardOneToOne {
-			return o.newImplicitManyToOneError()
-		}
-		jp.bts = ts
 
 		var warn warnings.Warnings
 		if jp.histogramVal != nil {
@@ -405,9 +405,6 @@ func (o *vectorOperator) execBinaryArithmetic(ctx context.Context, lhs, rhs mode
 			warnings.AddToContext(err, ctx)
 			continue
 		}
-		if err := o.checkUniqueGroupedMatch(o.hcOutputBase[histogramID]+o.lcOutputOffset[jp.sid], jp, ts); err != nil {
-			return err
-		}
 		if warn != 0 {
 			emitBinaryOpWarnings(ctx, warn, o.opType)
 			// For incompatible types, skip entirely - don't produce any output
@@ -415,21 +412,28 @@ func (o *vectorOperator) execBinaryArithmetic(ctx context.Context, lhs, rhs mode
 				continue
 			}
 		}
+		pair := o.hcOutputBase[histogramID] + o.lcOutputOffset[jp.sid]
+		// Like Prometheus, check that matches are unique after dropping
+		// incompatible pairs but before filtering comparisons.
+		if err := o.checkUniqueMatch(jp, pair, ts); err != nil {
+			return err
+		}
+		out := o.pairOutput[pair]
 
 		switch {
 		case o.returnBool:
 			h = nil
 			if keep {
-				step.AppendSampleWithSizeHint(o.hcOutputBase[histogramID]+o.lcOutputOffset[jp.sid], 1.0, sampleHint)
+				step.AppendSampleWithSizeHint(out, 1.0, sampleHint)
 			} else {
-				step.AppendSampleWithSizeHint(o.hcOutputBase[histogramID]+o.lcOutputOffset[jp.sid], 0.0, sampleHint)
+				step.AppendSampleWithSizeHint(out, 0.0, sampleHint)
 			}
 		case !keep:
 			continue
 		}
 
 		if h != nil {
-			step.AppendHistogramWithSizeHint(o.hcOutputBase[histogramID]+o.lcOutputOffset[jp.sid], h, histogramHint)
+			step.AppendHistogramWithSizeHint(out, h, histogramHint)
 		}
 	}
 
@@ -438,56 +442,47 @@ func (o *vectorOperator) execBinaryArithmetic(ctx context.Context, lhs, rhs mode
 		if jp.ats != ts {
 			continue
 		}
-		// Hash collisions on the high card side are expected except if a one-to-one
-		// matching was requested and we have an implicit many-to-one match instead.
-		if jp.bts == ts && o.matching.Card == parser.CardOneToOne {
-			return o.newImplicitManyToOneError()
-		}
-		jp.bts = ts
 		var val float64
 		var warn warnings.Warnings
 
 		if jp.histogramVal != nil {
 			_, h, keep, warn, err = o.computeBinaryPairing(hcs.Samples[i], 0, nil, jp.histogramVal)
-			if err != nil {
-				warnings.AddToContext(err, ctx)
+		} else {
+			val, _, keep, warn, err = o.computeBinaryPairing(hcs.Samples[i], jp.val, nil, nil)
+			h = nil
+		}
+		if err != nil {
+			warnings.AddToContext(err, ctx)
+			continue
+		}
+		if warn != 0 {
+			emitBinaryOpWarnings(ctx, warn, o.opType)
+			if warn&warnings.WarnIncompatibleTypesInBinOp != 0 {
 				continue
 			}
-			if err := o.checkUniqueGroupedMatch(o.hcOutputBase[sampleID]+o.lcOutputOffset[jp.sid], jp, ts); err != nil {
-				return err
-			}
-			if warn != 0 {
-				emitBinaryOpWarnings(ctx, warn, o.opType)
-				if warn&warnings.WarnIncompatibleTypesInBinOp != 0 {
-					continue
-				}
-			}
+		}
+		pair := o.hcOutputBase[sampleID] + o.lcOutputOffset[jp.sid]
+		if err := o.checkUniqueMatch(jp, pair, ts); err != nil {
+			return err
+		}
+		out := o.pairOutput[pair]
+
+		if jp.histogramVal != nil {
 			if !keep {
 				continue
 			}
-			step.AppendHistogramWithSizeHint(o.hcOutputBase[sampleID]+o.lcOutputOffset[jp.sid], h, histogramHint)
-		} else {
-			val, _, keep, warn, err = o.computeBinaryPairing(hcs.Samples[i], jp.val, nil, nil)
-			if err != nil {
-				warnings.AddToContext(err, ctx)
-				continue
-			}
-			if err := o.checkUniqueGroupedMatch(o.hcOutputBase[sampleID]+o.lcOutputOffset[jp.sid], jp, ts); err != nil {
-				return err
-			}
-			if warn != 0 {
-				emitBinaryOpWarnings(ctx, warn, o.opType)
-			}
-			if o.returnBool {
-				val = 0
-				if keep {
-					val = 1
-				}
-			} else if !keep {
-				continue
-			}
-			step.AppendSampleWithSizeHint(o.hcOutputBase[sampleID]+o.lcOutputOffset[jp.sid], val, sampleHint)
+			step.AppendHistogramWithSizeHint(out, h, histogramHint)
+			continue
 		}
+		if o.returnBool {
+			val = 0
+			if keep {
+				val = 1
+			}
+		} else if !keep {
+			continue
+		}
+		step.AppendSampleWithSizeHint(out, val, sampleHint)
 	}
 	return nil
 }
@@ -605,44 +600,95 @@ func (o *vectorOperator) initJoinTables(highCardSide, lowCardSide []labels.Label
 			lcOutputOffset[i] = rank
 		}
 
+		// Give each high card series a contiguous block of pairs, indexed by
+		// rank. Pairs that give the same result labels share an output series,
+		// so pairs and output series are numbered separately.
+		var (
+			pairOutput []uint64
+			// For group_left and group_right, the match group and result
+			// labels of each pair, and how many pairs share them.
+			grouped    = o.matching.Card != parser.CardOneToOne
+			pairKeys   [][2]uint64
+			keyCounts  map[[2]uint64]int
+			repeatKeys int
+		)
+		if grouped {
+			keyCounts = make(map[[2]uint64]int)
+		}
 		for i := range highCardSide {
-			reps, ok := repsBySig[hcSampleIdToSignature[i]]
+			sig := hcSampleIdToSignature[i]
+			reps, ok := repsBySig[sig]
 			if !ok {
 				continue
 			}
-			// append consecutively so ranks land at base, base+1, ...
-			hcOutputBase[i] = uint64(h.append(o.resultMetric(b, highCardSide[i], lowCardSide[reps[0]])))
-			for _, lc := range reps[1:] {
-				h.append(o.resultMetric(b, highCardSide[i], lowCardSide[lc]))
+			hcOutputBase[i] = uint64(len(pairOutput))
+			for _, lc := range reps {
+				out := uint64(h.append(o.resultMetric(b, highCardSide[i], lowCardSide[lc])))
+				pairOutput = append(pairOutput, out)
+				if grouped {
+					key := [2]uint64{sig, out}
+					pairKeys = append(pairKeys, key)
+					if keyCounts[key]++; keyCounts[key] == 2 {
+						repeatKeys++
+					}
+				}
+			}
+		}
+		// Only pairs whose match group and result labels repeat can break
+		// the uniqueness of grouped matches: give them a slot to track it.
+		if repeatKeys > 0 {
+			slots := make(map[[2]uint64]uint32, repeatKeys)
+			o.pairSlot = make([]uint32, len(pairOutput))
+			for p, key := range pairKeys {
+				if keyCounts[key] < 2 {
+					continue
+				}
+				slot, ok := slots[key]
+				if !ok {
+					slot = uint32(len(slots) + 1)
+					slots[key] = slot
+				}
+				o.pairSlot[p] = slot
+			}
+			o.slotTs = make([]int64, len(slots)+1)
+			for i := range o.slotTs {
+				o.slotTs[i] = math.MinInt64
 			}
 		}
 		o.lcOutputOffset = lcOutputOffset
+		o.pairOutput = pairOutput
 	}
 	o.series = h.ls
-	if o.matching.Card == parser.CardManyToOne || o.matching.Card == parser.CardOneToMany {
-		o.outputTs = make([]int64, len(o.series))
-		for i := range o.outputTs {
-			o.outputTs[i] = math.MinInt64
-		}
-		o.outputBucket = make([]*joinBucket, len(o.series))
-	}
 	o.hcOutputBase = hcOutputBase
 	o.lcJoinBuckets = lcJoinBuckets
 	o.hcJoinBuckets = hcJoinBuckets
 }
 
-// checkUniqueGroupedMatch returns an error if, at step ts, the join bucket jp
-// already produced the output series id. Like Prometheus, with group_left or
-// group_right the grouping labels must give each match a unique result.
-func (o *vectorOperator) checkUniqueGroupedMatch(id uint64, jp *joinBucket, ts int64) error {
-	if o.outputTs == nil {
+// checkUniqueMatch returns an error if, at step ts, pair p of join bucket jp
+// is not a unique match. Like Prometheus, one-to-one matching allows a single
+// pair per match group, and with group_left or group_right the grouping labels
+// must ensure the pairs of a match group give distinct result labels.
+func (o *vectorOperator) checkUniqueMatch(jp *joinBucket, p uint64, ts int64) error {
+	if o.matching.Card == parser.CardOneToOne {
+		// Hash collisions on the high card side are expected except if a one-to-one
+		// matching was requested and we have an implicit many-to-one match instead.
+		if jp.bts == ts {
+			return o.newImplicitManyToOneError()
+		}
+		jp.bts = ts
 		return nil
 	}
-	if o.outputTs[id] == ts && o.outputBucket[id] == jp {
+	if o.pairSlot == nil {
+		return nil
+	}
+	slot := o.pairSlot[p]
+	if slot == 0 {
+		return nil
+	}
+	if o.slotTs[slot] == ts {
 		return errors.New("multiple matches for labels: grouping labels must ensure unique matches")
 	}
-	o.outputTs[id] = ts
-	o.outputBucket[id] = jp
+	o.slotTs[slot] = ts
 	return nil
 }
 
