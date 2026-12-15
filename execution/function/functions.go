@@ -224,11 +224,13 @@ func dateTimeNoArgFunc(f func(time.Time) float64) noArgFunctionCall {
 }
 
 func dateFromSampleValue(f float64) time.Time {
-	return time.Unix(int64(f), 0).UTC()
+	// Round down so that a negative fractional timestamp falls on the
+	// previous second, like Prometheus.
+	return time.Unix(int64(math.Floor(f)), 0).UTC()
 }
 
 func dateFromStepTime(t int64) time.Time {
-	return time.Unix(t/1000, 0).UTC()
+	return time.UnixMilli(t).UTC()
 }
 
 func daysInMonth(t time.Time) float64 {
