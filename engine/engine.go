@@ -752,6 +752,7 @@ func (q *compatibilityQuery) Stats() *stats.Statistics {
 	if analysis != nil {
 		samples.PeakSamples = int(analysis.PeakSamples())
 		samples.TotalSamples = analysis.TotalSamples()
+		samples.TotalSeries = analysis.TotalSeries()
 		samples.TotalSamplesPerStep = analysis.TotalSamplesPerStep()
 	}
 

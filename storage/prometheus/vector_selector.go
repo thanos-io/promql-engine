@@ -307,6 +307,8 @@ func (o *vectorSelector) loadSeries(ctx context.Context) error {
 			}
 			o.series[i] = b.Labels()
 		}
+		// Count the series this selector touched, like Prometheus' TotalSeries.
+		o.telemetry.Samples().IncrementSeries(int64(len(series)))
 
 		numSeries := int64(len(o.series))
 		if o.seriesBatchSize == 0 || numSeries < o.seriesBatchSize {

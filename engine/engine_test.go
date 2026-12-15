@@ -7317,6 +7317,9 @@ var (
 		if x.TotalSamples != y.TotalSamples {
 			return false
 		}
+		if x.TotalSeries != y.TotalSeries {
+			return false
+		}
 
 		if !cmp.Equal(x.TotalSamplesPerStep, y.TotalSamplesPerStep) {
 			return false

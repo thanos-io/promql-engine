@@ -326,6 +326,8 @@ func (o *matrixSelector) loadSeries(ctx context.Context) error {
 			}
 			o.series[i] = lbls
 		}
+		// Count the series this selector touched, like Prometheus' TotalSeries.
+		o.telemetry.Samples().IncrementSeries(int64(len(series)))
 		numSeries := int64(len(o.series))
 		if o.seriesBatchSize == 0 || numSeries < o.seriesBatchSize {
 			o.seriesBatchSize = numSeries
