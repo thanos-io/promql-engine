@@ -1001,8 +1001,9 @@ func BenchmarkRelabelChain(b *testing.B) {
 
 	queryTime := time.Unix(30, 0)
 	ng := engine.New(engine.Opts{
-		Timeout:    100 * time.Second,
-		MaxSamples: 1e10,
+		Timeout:           100 * time.Second,
+		MaxSamples:        1e10,
+		LogicalOptimizers: logicalplan.AllOptimizers,
 	})
 
 	for _, depth := range []int{1, 2, 3, 5, 10} {

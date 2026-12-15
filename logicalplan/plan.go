@@ -18,14 +18,13 @@ import (
 
 var (
 	NoOptimizers  = []Optimizer{}
-	AllOptimizers = append(DefaultOptimizers, PropagateMatchersOptimizer{})
+	AllOptimizers = append(DefaultOptimizers, PropagateMatchersOptimizer{}, RelabelChainOptimizer{})
 )
 
 var DefaultOptimizers = []Optimizer{
 	SortMatchers{},
 	MergeSelectsOptimizer{},
 	DetectHistogramStatsOptimizer{},
-	RelabelChainOptimizer{},
 }
 
 type Plan interface {

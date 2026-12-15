@@ -194,8 +194,6 @@ func (q *querierCloseChecker) Close() error {
 	return q.Querier.Close()
 }
 
-// TestQuerierClosedAfterQueryClosed tests that the querier is only closed
-// after the query is closed.
 func TestRelabelChainDuplicateLabels(t *testing.T) {
 	t.Parallel()
 	store := teststorage.LoadedStorage(t, `load 1m
@@ -204,7 +202,7 @@ func TestRelabelChainDuplicateLabels(t *testing.T) {
 	`)
 	defer store.Close()
 
-	ng := engine.New(engine.Opts{Timeout: time.Minute})
+	ng := engine.New(engine.Opts{Timeout: time.Minute, LogicalOptimizers: logicalplan.AllOptimizers})
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name string
@@ -229,6 +227,8 @@ func TestRelabelChainDuplicateLabels(t *testing.T) {
 	}
 }
 
+// TestQuerierClosedAfterQueryClosed tests that the querier is only closed
+// after the query is closed.
 func TestDuplicateLabels(t *testing.T) {
 	t.Parallel()
 	store := teststorage.LoadedStorage(t, `load 1m
