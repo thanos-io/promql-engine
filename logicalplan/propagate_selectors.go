@@ -87,14 +87,25 @@ func propagateMatchers(binOp *Binary) {
 	}
 
 	vm := binOp.VectorMatching
+	for _, matchers := range [][]*labels.Matcher{lhSelector.LabelMatchers, rhSelector.LabelMatchers} {
+		// Propagation keeps one matcher per label, which would lose the
+		// others of a selector with several matchers on the same label.
+		if hasRepeatedLabel(matchers) {
+			return
+		}
+		// Default and ignoring() matching never compare __type__ and
+		// __unit__: series of either side match series of another type or
+		// unit on the other, so a selector that matches on them cannot scope
+		// the other one. Only an explicit on() makes them matching labels.
+		for _, m := range matchers {
+			if m.Name != labels.MetricName && schema.IsMetadataLabel(m.Name) && (vm == nil || !vm.On || !slices.Contains(vm.MatchingLabels, m.Name)) {
+				return
+			}
+		}
+	}
 	labelRequired := func(label string) bool {
 		if label == labels.MetricName {
 			return false
-		}
-		if schema.IsMetadataLabel(label) {
-			// Default and ignoring() matching never compare __type__ and
-			// __unit__, so only an explicit on() requires them.
-			return vm != nil && vm.On && slices.Contains(vm.MatchingLabels, label)
 		}
 		if vm == nil {
 			return true
@@ -170,6 +181,17 @@ func toMatcherMap(matchers []*labels.Matcher) map[string]*labels.Matcher {
 		lhMatchers[m.Name] = m
 	}
 	return lhMatchers
+}
+
+func hasRepeatedLabel(matchers []*labels.Matcher) bool {
+	for i, m := range matchers {
+		for _, o := range matchers[:i] {
+			if o.Name == m.Name {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func extractMetricNameMatcher(matchers []*labels.Matcher) *labels.Matcher {
