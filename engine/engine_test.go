@@ -2551,6 +2551,15 @@ or
 			step:          1500 * time.Millisecond,
 		},
 		{
+			name: "bitwise operators",
+			load: `load 30s
+			    device_status{instance="a", device="0"} 0+5x40
+			    device_status{instance="b", device="0"} 1.5+1x40
+			    alarm_mask{instance="a"} 64x40
+			    alarm_mask{instance="b"} -4x40`,
+			query: `(device_status bitand on(instance) group_left alarm_mask) + (device_status bitor 3) - (device_status bitxor 7)`,
+		},
+		{
 			name: "ignoring matching drops type and unit labels",
 			load: `load 30s
 			    http_requests_total{__type__="counter", __unit__="requests", pod="nginx-1", env="prod"} 1+1x40

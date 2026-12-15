@@ -58,7 +58,7 @@ func (e *errManyToManyMatch) Error() string {
 
 func shouldDropMetricName(op parser.ItemType, returnBool bool) bool {
 	switch op {
-	case parser.ADD, parser.SUB, parser.MUL, parser.DIV, parser.MOD, parser.POW, parser.ATAN2:
+	case parser.ADD, parser.SUB, parser.MUL, parser.DIV, parser.MOD, parser.POW, parser.ATAN2, parser.BITAND, parser.BITOR, parser.BITXOR:
 		return true
 	default:
 		return op.IsComparisonOperator() && returnBool
@@ -98,6 +98,8 @@ func binOp(op parser.ItemType, lhs, rhs float64, hlhs, hrhs *histogram.FloatHist
 				return lhs, nil, lhs <= rhs, 0, nil
 			case parser.ATAN2:
 				return math.Atan2(lhs, rhs), nil, true, 0, nil
+			case parser.BITAND, parser.BITOR, parser.BITXOR:
+				return bitwiseBinOp(op, lhs, rhs), nil, true, 0, nil
 			case parser.TRIM_LOWER, parser.TRIM_UPPER:
 				return 0, nil, false, warnings.WarnIncompatibleTypesInBinOp, nil
 			}
@@ -107,7 +109,7 @@ func binOp(op parser.ItemType, lhs, rhs float64, hlhs, hrhs *histogram.FloatHist
 			switch op {
 			case parser.MUL:
 				return 0, hrhs.Copy().Mul(lhs).Compact(0), true, 0, nil
-			case parser.ADD, parser.SUB, parser.DIV, parser.POW, parser.MOD, parser.EQLC, parser.NEQ, parser.GTR, parser.LSS, parser.GTE, parser.LTE, parser.ATAN2, parser.TRIM_LOWER, parser.TRIM_UPPER:
+			case parser.ADD, parser.SUB, parser.DIV, parser.POW, parser.MOD, parser.EQLC, parser.NEQ, parser.GTR, parser.LSS, parser.GTE, parser.LTE, parser.ATAN2, parser.BITAND, parser.BITOR, parser.BITXOR, parser.TRIM_LOWER, parser.TRIM_UPPER:
 				return 0, nil, false, warnings.WarnIncompatibleTypesInBinOp, nil
 			}
 		}
@@ -122,7 +124,7 @@ func binOp(op parser.ItemType, lhs, rhs float64, hlhs, hrhs *histogram.FloatHist
 				return 0, hlhs.Copy().TrimBuckets(rhs, true), true, 0, nil
 			case parser.TRIM_LOWER:
 				return 0, hlhs.Copy().TrimBuckets(rhs, false), true, 0, nil
-			case parser.ADD, parser.SUB, parser.POW, parser.MOD, parser.EQLC, parser.NEQ, parser.GTR, parser.LSS, parser.GTE, parser.LTE, parser.ATAN2:
+			case parser.ADD, parser.SUB, parser.POW, parser.MOD, parser.EQLC, parser.NEQ, parser.GTR, parser.LSS, parser.GTE, parser.LTE, parser.ATAN2, parser.BITAND, parser.BITOR, parser.BITXOR:
 				return 0, nil, false, warnings.WarnIncompatibleTypesInBinOp, nil
 			}
 		}
@@ -162,12 +164,32 @@ func binOp(op parser.ItemType, lhs, rhs float64, hlhs, hrhs *histogram.FloatHist
 			case parser.NEQ:
 				// This operation expects that both histograms are compacted.
 				return 0, hlhs, !hlhs.Equals(hrhs), 0, nil
-			case parser.MUL, parser.DIV, parser.POW, parser.MOD, parser.GTR, parser.LSS, parser.GTE, parser.LTE, parser.ATAN2, parser.TRIM_LOWER, parser.TRIM_UPPER:
+			case parser.MUL, parser.DIV, parser.POW, parser.MOD, parser.GTR, parser.LSS, parser.GTE, parser.LTE, parser.ATAN2, parser.BITAND, parser.BITOR, parser.BITXOR, parser.TRIM_LOWER, parser.TRIM_UPPER:
 				return 0, nil, false, warnings.WarnIncompatibleTypesInBinOp, nil
 			}
 		}
 	}
 	return 0, nil, false, 0, nil
+}
+
+// bitwiseBinOp evaluates a bitwise operation on nonnegative integers that a
+// float64 represents exactly. Like Prometheus, any other operand gives NaN
+// instead of being truncated or rounded to an integer.
+func bitwiseBinOp(op parser.ItemType, lhs, rhs float64) float64 {
+	const maxSafeInteger = 1<<53 - 1
+	if lhs < 0 || rhs < 0 || lhs > maxSafeInteger || rhs > maxSafeInteger ||
+		math.IsNaN(lhs) || math.IsNaN(rhs) || math.Trunc(lhs) != lhs || math.Trunc(rhs) != rhs {
+		return math.NaN()
+	}
+	l, r := uint64(lhs), uint64(rhs)
+	switch op {
+	case parser.BITAND:
+		return float64(l & r)
+	case parser.BITOR:
+		return float64(l | r)
+	default: // parser.BITXOR
+		return float64(l ^ r)
+	}
 }
 
 // emitBinaryOpWarnings emits warnings for binary operation side effects.
