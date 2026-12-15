@@ -108,7 +108,6 @@ func TestPromqlAcceptance(t *testing.T) {
 	st := &skipTest{
 		skipTests: []string{
 			"testdata/name_label_dropping.test", // feature unsupported
-			"testdata/type_and_unit.test",       // feature unsupported
 			"testdata/extended_vectors.test",    // run by TestExtendedVectorsAcceptance without range vector results
 			"testdata/fill-modifier.test",       // experimental binary fill modifiers unsupported
 			"testdata/start_timestamps.test",    // experimental start-timestamp evaluation unsupported
@@ -2560,6 +2559,119 @@ or
 			query: `(device_status bitand on(instance) group_left alarm_mask) + (device_status bitor 3) - (device_status bitxor 7)`,
 		},
 		{
+			name: "matcher propagation ignores type and unit labels",
+			load: `load 30s
+			    a{__type__="counter", p="1"} 5+1x40
+			    b{__type__="gauge", p="1"} 3+1x40`,
+			query: `a{__type__="counter"} bitand b`,
+		},
+		{
+			name: "matcher propagation keeps repeated label matchers",
+			load: `load 30s
+			    a{__type__="gauge", p="x"} 2x40
+			    b{__type__="counter", p="x"} 3x40`,
+			query: `a{__type__="gauge", p!="x", p="x"} + b{__type__="counter"}`,
+		},
+		{
+			name: "matcher propagation keeps duplicate match groups of the other side",
+			load: `load 30s
+			    a{__type__="gauge", p="1"} 2x40
+			    b{__type__="counter", p="1"} 3x40
+			    b{__type__="counter", __unit__="bytes", p="2"} 3x40
+			    b{__type__="counter", __unit__="seconds", p="2"} 3x40`,
+			query: `a{__type__="gauge", p="1"} + b{__type__="counter"}`,
+		},
+		{
+			name: "matcher propagation keeps type with on",
+			load: `load 30s
+			    a{__type__="counter", p="1"} 5+1x40
+			    b{__type__="counter", p="1"} 3+1x40
+			    b{__type__="gauge", p="2"} 3+1x40`,
+			query: `a{__type__="counter"} / on(__type__) b`,
+		},
+		{
+			name: "absent drops type and unit labels",
+			load: `load 30s
+			    m{job="x"} 1x40`,
+			query: `absent(missing{__type__="counter", __unit__="bytes", job="api"})`,
+		},
+		{
+			name: "absent_over_time drops type and unit labels",
+			load: `load 30s
+			    m{job="x"} 1x40`,
+			query: `absent_over_time(missing{__type__="counter", __unit__="bytes", job="api"}[1m])`,
+		},
+		{
+			name: "bitwise constants in function arguments",
+			load: `load 30s
+			    m{p="1"} 1+1x40
+			    m{p="2"} 3+2x40`,
+			query: `quantile_over_time((3 bitxor 2) / 2, m[2m]) + predict_linear(m[2m], 2 bitor 1) + quantile_over_time(5 bitand 1, m[2m])`,
+		},
+		{
+			name: "atan2 constant in function arguments",
+			load: `load 30s
+			    m{p="1"} 1+1x40`,
+			query: `quantile_over_time(0 atan2 1, m[2m])`,
+		},
+		{
+			name: "group_left rejects matches that differ only by type",
+			load: `load 30s
+			    u{__type__="counter", p="1"} 1x40
+			    u{__type__="gauge", p="1"} 1x40
+			    b{p="1"} 3x40`,
+			query: `u bitand ignoring() group_left b`,
+		},
+		{
+			name: "grouped matches skip incompatible histogram pairs before the uniqueness check",
+			load: `load 30s
+			    u{__type__="gauge", p="1"} 2x40
+			    u{__type__="histogram", p="1"} {{schema:0 count:1 sum:2 buckets:[1]}}x40
+			    b{p="1"} 3x40`,
+			query: `(u + ignoring() group_left b) + (b - ignoring() group_right u) + (u == bool ignoring() group_left b)`,
+		},
+		{
+			name: "one-to-one matches skip incompatible histogram pairs before the uniqueness check",
+			load: `load 30s
+			    u{__type__="gauge", p="1"} 2x40
+			    u{__type__="histogram", p="1"} {{schema:0 count:1 sum:2 buckets:[1]}}x40
+			    b{p="1"} 3x40`,
+			query: `u + b`,
+		},
+		{
+			name: "group_left with included labels that repeat result labels",
+			load: `load 30s
+			    a{__type__="counter"} 1 stale
+			    a{__type__="gauge"} 2 2
+			    r{__type__="counter", q="x"} 3 stale
+			    r{__type__="gauge", q="a"} 4 stale
+			    r{__type__="gauge", q="x"} _ {{schema:0 count:1 sum:2 buckets:[1]}}`,
+			query: `a + on(__type__) group_left(q) r`,
+		},
+		{
+			name: "group_left keeps unique matches",
+			load: `load 30s
+			    u{__type__="counter", p="1", q="a"} 1x40
+			    u{__type__="gauge", p="1", q="b"} 1x40
+			    b{p="1"} 3x40`,
+			query: `u + on(p) group_left b`,
+		},
+		{
+			name: "count_values without drops a metadata value label",
+			load: `load 30s
+			    m{p="1"} 5x40
+			    m{p="2"} 10x40
+			    m{p="3"} 15x40`,
+			query: `count_values without(p) ("__type__", m)`,
+		},
+		{
+			name: "count_values without drops a listed value label",
+			load: `load 30s
+			    m{p="1", q="a"} 5x40
+			    m{p="2", q="a"} 10x40`,
+			query: `count_values without(p) ("p", m)`,
+		},
+		{
 			name: "ignoring matching drops type and unit labels",
 			load: `load 30s
 			    http_requests_total{__type__="counter", __unit__="requests", pod="nginx-1", env="prod"} 1+1x40
@@ -2804,10 +2916,20 @@ func TestBinaryMatchingErrorMessages(t *testing.T) {
 	    a{p="1"} 1
 	    u{__type__="counter", p="1"} 1
 	    u{__type__="gauge", p="1"} 1
-	    b{p="1"} 3`
+	    b{p="1"} 3
+	    x{__type__="counter", __unit__="bytes"} 1
+	    y{__type__="gauge", __unit__="bytes"} 1
+	    z{__type__="counter", __unit__="seconds"} 1
+	    r{__type__="counter"} 2
+	    r{__type__="gauge"} 3`
 	cases := []string{
 		`a + u`,
 		`u bitand ignoring() group_left b`,
+		// The duplicate result of the counter match group is not the last
+		// result given by its labels: the one of the gauge group comes between.
+		`{__name__=~"x|y|z"} + on(__type__) group_left r`,
+		// The check comes before filtering the comparison.
+		`b < ignoring() group_right(__type__) u`,
 	}
 	storage := teststorage.LoadedStorage(t, load)
 	defer storage.Close()
@@ -2827,6 +2949,39 @@ func TestBinaryMatchingErrorMessages(t *testing.T) {
 			newResult := newQ.Exec(ctx)
 			testutil.NotOk(t, newResult.Err)
 			testutil.Equals(t, oldResult.Err.Error(), newResult.Err.Error())
+		})
+	}
+}
+
+// TestCountValuesBatching checks count_values when selector batching returns
+// the samples of one step over several step vectors: a single decoding
+// goroutine with batches of one series makes sure it does.
+func TestCountValuesBatching(t *testing.T) {
+	t.Parallel()
+	load := `load 30s
+	    m{p="1", q="a"} 5 6 7
+	    m{p="2", q="a"} 10 6 7
+	    m{p="3", q="b"} 5 6 {{schema:0 count:1 sum:2 buckets:[1]}}`
+	storage := teststorage.LoadedStorage(t, load)
+	defer storage.Close()
+	opts := engine.Opts{Timeout: time.Hour, MaxSamples: 1e10, SelectorBatchSize: 1, DecodingConcurrency: 1}
+	for _, query := range []string{
+		`count_values("v", m)`,
+		`count_values by(q) ("v", m)`,
+		`count_values without(p) ("v", m)`,
+		`count_values without(p) ("p", m)`,
+		`count_values without(p) ("__type__", m)`,
+	} {
+		t.Run(query, func(t *testing.T) {
+			ctx := context.Background()
+			oldQ, err := promql.NewEngine(prometheusEngineOpts(opts)).NewRangeQuery(ctx, storage, nil, query, time.Unix(0, 0), time.Unix(60, 0), 30*time.Second)
+			testutil.Ok(t, err)
+			defer oldQ.Close()
+
+			newQ, err := engine.New(opts).NewRangeQuery(ctx, storage, nil, query, time.Unix(0, 0), time.Unix(60, 0), 30*time.Second)
+			testutil.Ok(t, err)
+			defer newQ.Close()
+			testutil.WithGoCmp(comparer).Equals(t, oldQ.Exec(ctx), newQ.Exec(ctx), queryExplanation(newQ))
 		})
 	}
 }
@@ -7586,4 +7741,81 @@ func TestInstantQueryPerSeriesReleasePreventMaxSamplesFailure(t *testing.T) {
 			require.NoError(t, res.Err, "query should succeed with per-series ring buffer reset: %s", tc.query)
 		})
 	}
+}
+
+// failingSeriesSet returns the first series of a set, then an error.
+type failingSeriesSet struct {
+	storage.SeriesSet
+	read int
+}
+
+func (s *failingSeriesSet) Next() bool {
+	if s.read == 1 {
+		return false
+	}
+	s.read++
+	return s.SeriesSet.Next()
+}
+
+func (s *failingSeriesSet) Err() error { return errors.New("read failed") }
+
+// TestTotalSeriesOnReadError checks that, like Prometheus, the series read
+// before a storage error count in TotalSeries.
+func TestTotalSeriesOnReadError(t *testing.T) {
+	t.Parallel()
+	load := `load 30s
+	    m{p="1"} 1+1x10
+	    m{p="2"} 1+1x10
+	    m{p="3"} 1+1x10`
+	st := teststorage.LoadedStorage(t, load)
+	defer st.Close()
+	queryable := storage.QueryableFunc(func(mint, maxt int64) (storage.Querier, error) {
+		q, err := st.Querier(mint, maxt)
+		if err != nil {
+			return nil, err
+		}
+		return &failingQuerier{Querier: q}, nil
+	})
+
+	opts := engine.Opts{Timeout: time.Hour, MaxSamples: 1e10}
+	newOpts := opts
+	newOpts.EnableAnalysis = true
+	for _, query := range []string{`m`, `sum_over_time(m[1m])`} {
+		t.Run(query, func(t *testing.T) {
+			ctx := context.Background()
+			oldQ, err := promql.NewEngine(prometheusEngineOpts(opts)).NewInstantQuery(ctx, queryable, nil, query, time.Unix(60, 0))
+			testutil.Ok(t, err)
+			defer oldQ.Close()
+			testutil.NotOk(t, oldQ.Exec(ctx).Err)
+
+			newQ, err := engine.New(newOpts).NewInstantQuery(ctx, queryable, nil, query, time.Unix(60, 0))
+			testutil.Ok(t, err)
+			defer newQ.Close()
+			testutil.NotOk(t, newQ.Exec(ctx).Err)
+
+			testutil.Equals(t, int64(1), oldQ.Stats().Samples.TotalSeries)
+			testutil.Equals(t, oldQ.Stats().Samples.TotalSeries, newQ.Stats().Samples.TotalSeries)
+		})
+	}
+
+	// Prometheus reads the selectors one after the other and stops at the
+	// first error, while this engine reads them concurrently, so the totals
+	// can differ. Both sides must still be done reading when Exec returns.
+	t.Run("m + m", func(t *testing.T) {
+		ctx := context.Background()
+		newQ, err := engine.New(newOpts).NewInstantQuery(ctx, queryable, nil, `m + m`, time.Unix(60, 0))
+		testutil.Ok(t, err)
+		defer newQ.Close()
+		testutil.NotOk(t, newQ.Exec(ctx).Err)
+		testutil.Assert(t, newQ.Stats().Samples.TotalSeries >= 1)
+	})
+}
+
+// failingQuerier selects failingSeriesSet.
+type failingQuerier struct {
+	storage.Querier
+}
+
+func (q *failingQuerier) Select(ctx context.Context, sortSeries bool, hints *storage.SelectHints, matchers ...*labels.Matcher) storage.SeriesSet {
+	return &failingSeriesSet{SeriesSet: q.Querier.Select(ctx, sortSeries, hints, matchers...)}
 }
