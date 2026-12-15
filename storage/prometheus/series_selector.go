@@ -14,6 +14,9 @@ import (
 )
 
 type SeriesSelector interface {
+	// GetSeries returns the given shard of the selected series. On error, it
+	// also returns the series read before the error, so that callers can
+	// account for them.
 	GetSeries(ctx context.Context, shard, numShards int) ([]SignedSeries, error)
 	Matchers() []*labels.Matcher
 }
@@ -30,6 +33,8 @@ type seriesSelector struct {
 
 	once   sync.Once
 	series []SignedSeries
+	// err is the error of loading the series, returned to every shard.
+	err error
 }
 
 func newSeriesSelector(storage storage.Querier, matchers []*labels.Matcher, hints storage.SelectHints) *seriesSelector {
@@ -45,13 +50,8 @@ func (o *seriesSelector) Matchers() []*labels.Matcher {
 }
 
 func (o *seriesSelector) GetSeries(ctx context.Context, shard int, numShards int) ([]SignedSeries, error) {
-	var err error
-	o.once.Do(func() { err = o.loadSeries(ctx) })
-	if err != nil {
-		return nil, err
-	}
-
-	return seriesShard(o.series, shard, numShards), nil
+	o.once.Do(func() { o.err = o.loadSeries(ctx) })
+	return seriesShard(o.series, shard, numShards), o.err
 }
 
 func (o *seriesSelector) loadSeries(ctx context.Context) error {

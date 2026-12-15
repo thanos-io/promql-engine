@@ -43,7 +43,11 @@ func NewExecution(query promql.Query, queryRangeStart, queryRangeEnd time.Time, 
 		vectorSelector:  promstorage.NewVectorSelector(storage, opts, 0, 0, false, 0, 1, false),
 	}
 
-	return telemetry.NewOperator(telemetry.NewTelemetry(oper, opts), oper)
+	tm := telemetry.NewTelemetry(oper, opts)
+	// The series that the remote query touched count as touched by this
+	// operator, as they would if this engine had read them.
+	storage.samples = tm.Samples()
+	return telemetry.NewOperator(tm, oper)
 }
 
 func (e *Execution) Series(ctx context.Context) ([]labels.Labels, error) {
@@ -88,6 +92,10 @@ type storageAdapter struct {
 	once   sync.Once
 	err    error
 	series []promstorage.SignedSeries
+
+	// samples are the stats of the operator, which count the series the
+	// remote query touched.
+	samples *stats.QuerySamples
 }
 
 func newStorageFromQuery(query promql.Query, opts *query.Options) *storageAdapter {
@@ -110,6 +118,11 @@ func (s *storageAdapter) GetSeries(ctx context.Context, _, _ int) ([]promstorage
 
 func (s *storageAdapter) executeQuery(ctx context.Context) {
 	result := s.query.Exec(ctx)
+	// Read the remote stats once, as soon as the query ran, including when it
+	// failed, like the series a selector reads before an error.
+	if st := s.query.Stats(); st != nil && st.Samples != nil {
+		s.samples.IncrementSeries(st.Samples.TotalSeries)
+	}
 	for _, w := range result.Warnings {
 		warnings.AddToContext(w, ctx)
 	}

@@ -16,6 +16,8 @@ type filteredSelector struct {
 
 	once   sync.Once
 	series []SignedSeries
+	// err is the error of loading the series, returned to every shard.
+	err error
 }
 
 func NewFilteredSelector(selector *seriesSelector, filter Filter) SeriesSelector {
@@ -30,20 +32,13 @@ func (f *filteredSelector) Matchers() []*labels.Matcher {
 }
 
 func (f *filteredSelector) GetSeries(ctx context.Context, shard, numShards int) ([]SignedSeries, error) {
-	var err error
-	f.once.Do(func() { err = f.loadSeries(ctx) })
-	if err != nil {
-		return nil, err
-	}
-
-	return seriesShard(f.series, shard, numShards), nil
+	f.once.Do(func() { f.err = f.loadSeries(ctx) })
+	return seriesShard(f.series, shard, numShards), f.err
 }
 
 func (f *filteredSelector) loadSeries(ctx context.Context) error {
+	// On error, keep the series read before it, like the selector does.
 	series, err := f.selector.GetSeries(ctx, 0, 1)
-	if err != nil {
-		return err
-	}
 
 	var i uint64
 	f.series = make([]SignedSeries, 0, len(series))
@@ -57,5 +52,5 @@ func (f *filteredSelector) loadSeries(ctx context.Context) error {
 		}
 	}
 
-	return nil
+	return err
 }

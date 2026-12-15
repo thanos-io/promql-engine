@@ -7,11 +7,13 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/thanos-io/promql-engine/api"
 	"github.com/thanos-io/promql-engine/engine"
+	"github.com/thanos-io/promql-engine/internal/teststorage"
 
 	"github.com/efficientgo/core/errors"
 	"github.com/efficientgo/core/testutil"
@@ -449,4 +451,40 @@ func TestDistributedEngineWarnings(t *testing.T) {
 
 	res := q.Exec(context.Background())
 	testutil.Equals(t, 1, len(res.Warnings))
+}
+
+// TestDistributedTotalSeries checks that the series that remote engines touch
+// count in the distributed query's TotalSeries.
+func TestDistributedTotalSeries(t *testing.T) {
+	t.Parallel()
+
+	opts := engine.Opts{
+		MaxSamples:     math.MaxInt64,
+		Timeout:        1 * time.Minute,
+		EnableAnalysis: true,
+	}
+	st := teststorage.LoadedStorage(t, `load 30s
+	    m{p="1"} 1+1x10
+	    m{p="2"} 1+1x10
+	    m{p="3"} 1+1x10`)
+	defer st.Close()
+
+	remote := engine.NewRemoteEngine(opts, st, math.MinInt64, math.MaxInt64, nil)
+	endpoints := api.NewStaticEndpoints([]api.RemoteEngine{remote})
+	ctx := context.Background()
+	q, err := engine.NewDistributedEngine(opts).MakeInstantQuery(ctx, st, endpoints, nil, "sum(m)", time.Unix(60, 0))
+	testutil.Ok(t, err)
+	defer q.Close()
+	testutil.Ok(t, q.Exec(ctx).Err)
+
+	// Reading the stats more than once, even concurrently, gives the same
+	// total.
+	var wg sync.WaitGroup
+	totals := make([]int64, 2)
+	for i := range totals {
+		wg.Go(func() { totals[i] = q.Stats().Samples.TotalSeries })
+	}
+	wg.Wait()
+	testutil.Equals(t, []int64{3, 3}, totals)
+	testutil.Equals(t, int64(3), q.Stats().Samples.TotalSeries)
 }

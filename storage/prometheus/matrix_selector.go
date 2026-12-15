@@ -303,6 +303,9 @@ func (o *matrixSelector) loadSeries(ctx context.Context) error {
 	var err error
 	o.once.Do(func() {
 		series, loadErr := o.storage.GetSeries(ctx, o.shard, o.numShards)
+		// Count the series this selector touched, like Prometheus' TotalSeries,
+		// including those read before an error.
+		o.telemetry.Samples().IncrementSeries(int64(len(series)))
 		if loadErr != nil {
 			err = loadErr
 			return
@@ -326,8 +329,6 @@ func (o *matrixSelector) loadSeries(ctx context.Context) error {
 			}
 			o.series[i] = lbls
 		}
-		// Count the series this selector touched, like Prometheus' TotalSeries.
-		o.telemetry.Samples().IncrementSeries(int64(len(series)))
 		numSeries := int64(len(o.series))
 		if o.seriesBatchSize == 0 || numSeries < o.seriesBatchSize {
 			o.seriesBatchSize = numSeries
