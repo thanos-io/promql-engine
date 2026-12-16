@@ -73,7 +73,7 @@ func NewVectorOperator(
 		opType:     opType,
 		returnBool: returnBool,
 		sigFunc:    signatureFunc(matching.On, matching.MatchingLabels...),
-		stepsBatch: opts.StepsBatch,
+		stepsBatch: opts.NumStepsPerBatch(),
 	}
 
 	return telemetry.NewOperator(telemetry.NewTelemetry(op, opts), op), nil

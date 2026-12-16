@@ -53,7 +53,7 @@ func NewScalar(
 		rhsType:    rhsType,
 		opType:     opType,
 		returnBool: returnBool,
-		stepsBatch: opts.StepsBatch,
+		stepsBatch: opts.NumStepsPerBatch(),
 	}
 
 	return telemetry.NewOperator(telemetry.NewTelemetry(op, opts), op), nil
