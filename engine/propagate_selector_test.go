@@ -191,7 +191,8 @@ func TestPropagateMatchersAgainstPrometheus(t *testing.T) {
 		c{x="aab"} 3
 		d{x="aab"} 4
 		e{id="1"} 2
-		e{id="2"} 3`
+		e{id="2"} 3
+		f{__type__="gauge",__unit__="a+b"} 1`
 	storage := teststorage.LoadedStorage(t, load)
 	defer storage.Close()
 
@@ -215,6 +216,15 @@ func TestPropagateMatchersAgainstPrometheus(t *testing.T) {
 		// Several matchers on a label.
 		`a{x="prod",x!=".*"} + b{x!="dev"}`,
 		`{__name__="absent",__name__=~"(?i)a",x!=".*"} + b{x!="other"}`,
+		// timestamp() drops the type and unit labels before the join.
+		`timestamp(f{__unit__!="x"}) + b{__unit__!="a+b"}`,
+		`timestamp(f{__type__!=""}) + b{__type__=~".*"}`,
+		`timestamp(f{__type__="gauge"}) + b`,
+		`b + timestamp(f{__type__="gauge"})`,
+		`timestamp(f{__type__="gauge"}) and b`,
+		`timestamp(f{__type__="gauge"}) + on(__type__) b`,
+		`b{__type__=""} + timestamp(f)`,
+		`timestamp(f{__type__="gauge"}) + timestamp(b)`,
 	} {
 		t.Run(query, func(t *testing.T) {
 			ctx := context.Background()

@@ -12,6 +12,7 @@ import (
 
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/promql/parser"
+	"github.com/prometheus/prometheus/schema"
 	"github.com/prometheus/prometheus/util/annotations"
 )
 
@@ -65,6 +66,12 @@ func propagateMatchers(binOp *Binary) {
 	// Matchers are merged by label: a selector with several matchers on a
 	// label would lose all but one of them.
 	if hasRepeatedLabel(lhSelector.LabelMatchers) || hasRepeatedLabel(rhSelector.LabelMatchers) {
+		return
+	}
+	// timestamp() drops __type__ and __unit__ before the join, so matchers on
+	// them say nothing about the series of the other side.
+	if (lhSelector.SelectTimestamp || rhSelector.SelectTimestamp) &&
+		(matchesMetadataLabel(lhSelector.LabelMatchers) || matchesMetadataLabel(rhSelector.LabelMatchers)) {
 		return
 	}
 	// Only handle vector selectors with equal metric name matcher now.
@@ -173,6 +180,13 @@ func hasRepeatedLabel(matchers []*labels.Matcher) bool {
 		seen[m.Name] = struct{}{}
 	}
 	return false
+}
+
+// matchesMetadataLabel reports whether a matcher applies to __type__ or __unit__.
+func matchesMetadataLabel(matchers []*labels.Matcher) bool {
+	return slices.ContainsFunc(matchers, func(m *labels.Matcher) bool {
+		return m.Name != labels.MetricName && schema.IsMetadataLabel(m.Name)
+	})
 }
 
 func toMatcherMap(matchers []*labels.Matcher) map[string]*labels.Matcher {
