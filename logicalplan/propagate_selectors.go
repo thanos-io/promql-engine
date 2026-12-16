@@ -4,9 +4,9 @@
 package logicalplan
 
 import (
+	"regexp"
 	"slices"
 	"sort"
-	"strings"
 
 	"github.com/thanos-io/promql-engine/query"
 
@@ -194,6 +194,8 @@ func matcherEqual(a, b *labels.Matcher) bool {
 	return a.Name == b.Name && a.Type == b.Type && a.Value == b.Value
 }
 
+// mergeMatcher returns the matcher that matches the values both matchers
+// match, which replaces them on both sides, or stops if it cannot.
 func mergeMatcher(existingMatcher *labels.Matcher, newMatcher *labels.Matcher) (*labels.Matcher, bool) {
 	// Same matcher.
 	if matcherEqual(existingMatcher, newMatcher) {
@@ -201,23 +203,48 @@ func mergeMatcher(existingMatcher *labels.Matcher, newMatcher *labels.Matcher) (
 	}
 	// Different matchers.
 
-	// As long as one matcher matches empty value or nothing, it overrides any other matcher
-	// that matches value.
-	if matchesEmptyValue(existingMatcher) || matchesNothing(existingMatcher) {
+	// A matcher that matches nothing overrides any other matcher.
+	if matchesNothing(existingMatcher) {
 		return existingMatcher, false
 	}
-	if matchesEmptyValue(newMatcher) || matchesNothing(newMatcher) {
+	if matchesNothing(newMatcher) {
 		return newMatcher, false
 	}
-	if matchesAllValues(existingMatcher) || matchesEverything(existingMatcher) {
+	// A matcher that matches everything gives way to any other matcher.
+	if matchesEverything(existingMatcher) {
 		return newMatcher, false
 	}
-	if matchesAllValues(newMatcher) || matchesEverything(newMatcher) {
+	if matchesEverything(newMatcher) {
 		return existingMatcher, false
+	}
+	// A matcher that matches only the empty value, like {label=""}, overrides
+	// another matcher that matches the empty value too.
+	if matchesEmptyValue(existingMatcher) || matchesEmptyValue(newMatcher) {
+		emptyMatcher, otherMatcher := existingMatcher, newMatcher
+		if !matchesEmptyValue(emptyMatcher) {
+			emptyMatcher, otherMatcher = newMatcher, existingMatcher
+		}
+		if otherMatcher.Matches("") {
+			return emptyMatcher, false
+		}
+		return nil, true
+	}
+	// A matcher that matches all non-empty values, like {label!=""}, gives way
+	// to another matcher that does not match the empty value.
+	if matchesAllValues(existingMatcher) || matchesAllValues(newMatcher) {
+		otherMatcher := newMatcher
+		if !matchesAllValues(existingMatcher) {
+			otherMatcher = existingMatcher
+		}
+		if !otherMatcher.Matches("") {
+			return otherMatcher, false
+		}
+		return nil, true
 	}
 
 	if existingMatcher.Type == labels.MatchNotEqual && newMatcher.Type == labels.MatchNotEqual {
-		return labels.MustNewMatcher(labels.MatchNotRegexp, existingMatcher.Name, strings.Join([]string{existingMatcher.Value, newMatcher.Value}, "|")), false
+		value := regexp.QuoteMeta(existingMatcher.Value) + "|" + regexp.QuoteMeta(newMatcher.Value)
+		return labels.MustNewMatcher(labels.MatchNotRegexp, existingMatcher.Name, value), false
 	}
 	// One equal matcher with another matcher type. Always use equal matcher to scope down.
 	if existingMatcher.Type == labels.MatchEqual || newMatcher.Type == labels.MatchEqual {

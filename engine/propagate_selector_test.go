@@ -18,6 +18,7 @@ import (
 	"github.com/efficientgo/core/testutil"
 	"github.com/google/go-cmp/cmp"
 	"github.com/prometheus/prometheus/model/labels"
+	"github.com/prometheus/prometheus/promql"
 	"github.com/prometheus/prometheus/promql/parser"
 )
 
@@ -176,4 +177,51 @@ func extractMetricName(matchers []*labels.Matcher) string {
 		}
 	}
 	return ""
+}
+
+// TestPropagateMatchersAgainstPrometheus checks that propagating matchers
+// between the sides of a binary operation keeps the results of Prometheus.
+func TestPropagateMatchersAgainstPrometheus(t *testing.T) {
+	t.Parallel()
+	load := `load 30s
+		a 1
+		b 2
+		c{x="a+b"} 1
+		d{x="a+b"} 2
+		c{x="aab"} 3
+		d{x="aab"} 4
+		e{id="1"} 2
+		e{id="2"} 3`
+	storage := teststorage.LoadedStorage(t, load)
+	defer storage.Close()
+
+	opts := engine.Opts{Timeout: time.Hour, MaxSamples: 1e10}
+	optimizedOpts := opts
+	optimizedOpts.LogicalOptimizers = []logicalplan.Optimizer{logicalplan.PropagateMatchersOptimizer{}}
+	for _, query := range []string{
+		// Matchers of the empty value and of all non-empty values.
+		`a{x=""} + b{x="prod"}`,
+		`a{x=""} + b{x!~".*"}`,
+		`a{x!=""} + b{x!="prod"}`,
+		`a{x=~".+"} + b{x=~".*"}`,
+		`a{x=~""} and b{x=~".+"}`,
+		`a{x!~".+"} + b{x="prod"}`,
+		`a{x!~""} + b{x!~"prod"}`,
+		`a{x=""} + on(x) e{x="prod"}`,
+		// Values with regexp characters.
+		`c{x!="a+b"} + d{x!="z"}`,
+		`a{x!="["} + b{x!="z"}`,
+	} {
+		t.Run(query, func(t *testing.T) {
+			ctx := context.Background()
+			oldQ, err := promql.NewEngine(prometheusEngineOpts(opts)).NewInstantQuery(ctx, storage, nil, query, time.Unix(0, 0))
+			testutil.Ok(t, err)
+			defer oldQ.Close()
+
+			newQ, err := engine.New(optimizedOpts).NewInstantQuery(ctx, storage, nil, query, time.Unix(0, 0))
+			testutil.Ok(t, err)
+			defer newQ.Close()
+			testutil.WithGoCmp(comparer).Equals(t, oldQ.Exec(ctx), newQ.Exec(ctx))
+		})
+	}
 }
