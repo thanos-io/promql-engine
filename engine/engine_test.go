@@ -2712,6 +2712,8 @@ or
 	disableOptimizerOpts := []bool{true, false}
 	lookbackDeltas := []time.Duration{0, 30 * time.Second, time.Minute, 5 * time.Minute, 10 * time.Minute}
 	for _, lookbackDelta := range lookbackDeltas {
+		// The subtests run in parallel, after the loop: each needs its own copy.
+		opts := opts
 		opts.LookbackDelta = lookbackDelta
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -2949,6 +2951,277 @@ func TestBinaryMatchingErrorMessages(t *testing.T) {
 			newResult := newQ.Exec(ctx)
 			testutil.NotOk(t, newResult.Err)
 			testutil.Equals(t, oldResult.Err.Error(), newResult.Err.Error())
+		})
+	}
+}
+
+// TestVectorMatching compares vector matching with Prometheus, error messages
+// included, over a range and at each of its steps.
+func TestVectorMatching(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name  string
+		load  string
+		query string
+		start time.Time
+	}{
+		{
+			name: "a float of the low card side after a histogram",
+			load: `load 30s
+			    a 2 2 2
+			    b {{schema:0 sum:4 count:2 buckets:[2]}} 3 {{schema:0 sum:4 count:2 buckets:[2]}}`,
+			query: `a + b`,
+		},
+		{
+			name: "a float of the low card side after a histogram, multiplied",
+			load: `load 30s
+			    a 2 2 2
+			    b {{schema:0 sum:4 count:2 buckets:[2]}} 3 {{schema:0 sum:4 count:2 buckets:[2]}}`,
+			query: `a * b`,
+		},
+		{
+			name: "a float of the low card side after a histogram, with included labels",
+			load: `load 30s
+			    a{p="1"} 2 2
+			    b{q="x"} {{schema:0 sum:4 count:2 buckets:[2]}} stale
+			    b{q="y"} _ 3`,
+			query: `a * on() group_left(q) b`,
+		},
+		{
+			name: "group_right with a float and a histogram",
+			load: `load 30s
+			    a 2
+			    h {{schema:0 sum:4 count:2 buckets:[2]}}`,
+			query: `(a * on() group_right h) or (h / on() group_right a)`,
+		},
+		{
+			name: "group_right with histograms",
+			load: `load 30s
+			    h {{schema:0 sum:4 count:2 buckets:[2]}}
+			    g {{schema:0 sum:2 count:1 buckets:[1]}}`,
+			query: `h - on() group_right g`,
+		},
+		{
+			name: "group_right skips incompatible pairs before the uniqueness check",
+			load: `load 30s
+			    a 2
+			    b{__type__="gauge"} 3
+			    b{__type__="histogram"} {{schema:0 sum:4 count:2 buckets:[2]}}`,
+			query: `a / on() group_right b`,
+		},
+		{
+			name: "group_left match groups that give the same labels",
+			load: `load 30s
+			    a{__type__="counter"} 1
+			    a{__type__="gauge"} 2
+			    b{__type__="counter"} 3
+			    b{__type__="gauge"} 4`,
+			query: `a + on(__type__) group_left b`,
+		},
+		{
+			name: "aggregated match groups that give the same labels",
+			load: `load 30s
+			    a{__type__="counter"} 1
+			    a{__type__="gauge"} 2
+			    b{__type__="counter"} 3
+			    b{__type__="gauge"} 4`,
+			query: `sum(a + on(__type__) group_left b)`,
+		},
+		{
+			name: "one-to-one match groups that give the same labels",
+			load: `load 30s
+			    a{__type__="counter"} 1
+			    a{__type__="gauge"} 2
+			    b{__type__="counter"} 3
+			    b{__type__="gauge"} 4`,
+			query: `a + on(__type__) b`,
+		},
+		{
+			name: "match groups that give the same labels at different steps",
+			load: `load 30s
+			    a{__type__="counter"} 1 _ _ _ _ _ _ _ _ _ _ _ _
+			    a{__type__="gauge"} _ _ _ _ _ _ _ _ _ _ _ _ 2
+			    b{__type__="counter"} 3x12
+			    b{__type__="gauge"} 4x12`,
+			query: `a + on(__type__) group_left b`,
+		},
+		{
+			name: "match groups that give the same labels, filtered by a comparison",
+			load: `load 30s
+			    a{__type__="counter"} 1
+			    a{__type__="gauge"} 5
+			    b{__type__="counter"} 3
+			    b{__type__="gauge"} 4`,
+			query: `a > on(__type__) group_left b`,
+		},
+		{
+			name: "match groups that give the same labels, with bool",
+			load: `load 30s
+			    a{__type__="counter"} 1
+			    a{__type__="gauge"} 5
+			    b{__type__="counter"} 3
+			    b{__type__="gauge"} 4`,
+			query: `a > bool on(__type__) group_left b`,
+		},
+		{
+			name: "a uniqueness error comes before a duplicate of another match group",
+			load: `load 30s
+			    x{__type__="counter", __unit__="bytes"} 1
+			    y{__type__="gauge", __unit__="bytes"} 1
+			    z{__type__="counter", __unit__="seconds"} 1
+			    r{__type__="counter"} 2
+			    r{__type__="gauge"} 3`,
+			query: `{__name__=~"x|y|z"} + on(__type__) group_left r`,
+		},
+		{
+			name: "group_left with included labels that repeat result labels",
+			load: `load 30s
+			    a{__type__="counter"} 1 stale
+			    a{__type__="gauge"} 2 2
+			    r{__type__="counter", q="x"} 3 stale
+			    r{__type__="gauge", q="a"} 4 stale
+			    r{__type__="gauge", q="x"} _ 5`,
+			query: `a + on(__type__) group_left(q) r`,
+		},
+		{
+			name: "group_left with included labels that overwrite the high card side",
+			load: `load 30s
+			    a{q="1"} 1 _
+			    a{q="2"} _ 2
+			    b{q="x"} 3 3
+			    b{q="y"} 4 4`,
+			query: `a + on() group_left(q) b`,
+		},
+		{
+			name: "group_left with included labels that overwrite the high card side at the same step",
+			load: `load 30s
+			    a{q="1"} 1
+			    a{q="2"} 2
+			    b{q="x"} 3`,
+			query: `a + on() group_left(q) b`,
+		},
+		{
+			name:  "an empty side at timestamp -1ms",
+			load:  `load 30s`,
+			query: `vector(1) + missing`,
+			start: time.UnixMilli(-1),
+		},
+		{
+			name:  "one-to-one at timestamp -1ms",
+			load:  `load 30s`,
+			query: `(vector(1) + vector(2)) or (vector(1) + on() group_left vector(3))`,
+			start: time.UnixMilli(-1),
+		},
+	}
+	opts := engine.Opts{Timeout: time.Hour, MaxSamples: 1e10, EnableAnalysis: true}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			storage := teststorage.LoadedStorage(t, tc.load)
+			defer storage.Close()
+			start := tc.start
+			if start.IsZero() {
+				start = time.Unix(0, 0)
+			}
+			end := start.Add(6 * time.Minute)
+			step := 30 * time.Second
+			check := func(t *testing.T, oldQ, newQ promql.Query) {
+				t.Helper()
+				ctx := context.Background()
+				oldResult, newResult := oldQ.Exec(ctx), newQ.Exec(ctx)
+				if oldResult.Err != nil || newResult.Err != nil {
+					testutil.NotOk(t, oldResult.Err)
+					testutil.NotOk(t, newResult.Err, "Prometheus failed with: %v", oldResult.Err)
+					testutil.Equals(t, oldResult.Err.Error(), newResult.Err.Error())
+					return
+				}
+				testutil.WithGoCmp(comparer).Equals(t, oldResult, newResult, queryExplanation(newQ))
+			}
+			ctx := context.Background()
+			t.Run("range", func(t *testing.T) {
+				oldQ, err := promql.NewEngine(prometheusEngineOpts(opts)).NewRangeQuery(ctx, storage, nil, tc.query, start, end, step)
+				testutil.Ok(t, err)
+				defer oldQ.Close()
+				newQ, err := engine.New(opts).NewRangeQuery(ctx, storage, nil, tc.query, start, end, step)
+				testutil.Ok(t, err)
+				defer newQ.Close()
+				check(t, oldQ, newQ)
+			})
+			for ts := start; !ts.After(end); ts = ts.Add(step) {
+				t.Run(fmt.Sprintf("instant at %d", ts.UnixMilli()), func(t *testing.T) {
+					oldQ, err := promql.NewEngine(prometheusEngineOpts(opts)).NewInstantQuery(ctx, storage, nil, tc.query, ts)
+					testutil.Ok(t, err)
+					defer oldQ.Close()
+					newQ, err := engine.New(opts).NewInstantQuery(ctx, storage, nil, tc.query, ts)
+					testutil.Ok(t, err)
+					defer newQ.Close()
+					check(t, oldQ, newQ)
+				})
+			}
+		})
+	}
+}
+
+// TestVectorMatchingCounterResetCollisions compares with Prometheus the
+// histograms whose counter reset hints conflict, which Prometheus drops before
+// checking that matches are unique. Storage recomputes hints, so the series
+// come from memory.
+func TestVectorMatchingCounterResetCollisions(t *testing.T) {
+	t.Parallel()
+	histogramSeries := func(hint histogram.CounterResetHint, lbls ...string) storage.Series {
+		h := &histogram.FloatHistogram{
+			Count:            1,
+			ZeroCount:        1,
+			ZeroThreshold:    0.001,
+			CounterResetHint: hint,
+		}
+		return promql.NewStorageSeries(promql.Series{
+			Metric:     labels.FromStrings(lbls...),
+			Histograms: []promql.HPoint{{T: 0, H: h}},
+		})
+	}
+	series := []storage.Series{
+		histogramSeries(histogram.CounterReset, labels.MetricName, "a"),
+		histogramSeries(histogram.NotCounterReset, labels.MetricName, "b"),
+		histogramSeries(histogram.CounterReset, labels.MetricName, "g", "p", "1"),
+		histogramSeries(histogram.UnknownCounterReset, labels.MetricName, "g", "p", "1", "__unit__", "bytes"),
+	}
+	queryable := storage.QueryableFunc(func(mint, maxt int64) (storage.Querier, error) {
+		return &storage.MockQuerier{SelectMockFunction: func(_ bool, _ *storage.SelectHints, matchers ...*labels.Matcher) storage.SeriesSet {
+			var selected []storage.Series
+		next:
+			for _, s := range series {
+				for _, m := range matchers {
+					if !m.Matches(s.Labels().Get(m.Name)) {
+						continue next
+					}
+				}
+				selected = append(selected, s)
+			}
+			return newTestSeriesSet(selected...)
+		}}, nil
+	})
+	opts := engine.Opts{Timeout: time.Hour, MaxSamples: 1e10}
+	for _, query := range []string{
+		`a + b`,
+		`a - b`,
+		`g + ignoring(p) group_left b`,
+		`g - ignoring(p) b`,
+	} {
+		t.Run(query, func(t *testing.T) {
+			ctx := context.Background()
+			oldQ, err := promql.NewEngine(prometheusEngineOpts(opts)).NewInstantQuery(ctx, queryable, nil, query, time.Unix(0, 0))
+			testutil.Ok(t, err)
+			defer oldQ.Close()
+			oldResult := oldQ.Exec(ctx)
+
+			newQ, err := engine.New(opts).NewInstantQuery(ctx, queryable, nil, query, time.Unix(0, 0))
+			testutil.Ok(t, err)
+			defer newQ.Close()
+			newResult := newQ.Exec(ctx)
+			testutil.Ok(t, oldResult.Err)
+			testutil.Ok(t, newResult.Err)
+			testutil.WithGoCmp(comparer).Equals(t, oldResult, newResult, queryExplanation(newQ))
 		})
 	}
 }
@@ -7809,6 +8082,51 @@ func TestTotalSeriesOnReadError(t *testing.T) {
 		testutil.NotOk(t, newQ.Exec(ctx).Err)
 		testutil.Assert(t, newQ.Stats().Samples.TotalSeries >= 1)
 	})
+}
+
+// TestBinaryOperandErrorCancelsOtherOperand checks that when an operand of a
+// binary operator fails to read, the query fails at once, without waiting for
+// the other operand.
+func TestBinaryOperandErrorCancelsOtherOperand(t *testing.T) {
+	t.Parallel()
+	readErr := errors.New("read failed")
+	queryable := storage.QueryableFunc(func(mint, maxt int64) (storage.Querier, error) {
+		return &blockingQuerier{err: readErr}, nil
+	})
+	for _, query := range []string{`blocking + failing`, `failing + blocking`} {
+		t.Run(query, func(t *testing.T) {
+			ctx := context.Background()
+			q, err := engine.New(engine.Opts{Timeout: time.Hour, MaxSamples: 1e10}).NewInstantQuery(ctx, queryable, nil, query, time.Unix(0, 0))
+			testutil.Ok(t, err)
+			defer q.Close()
+			done := make(chan error, 1)
+			go func() { done <- q.Exec(ctx).Err }()
+			select {
+			case err := <-done:
+				testutil.NotOk(t, err)
+				testutil.Assert(t, errors.Is(err, readErr), "unexpected error: %v", err)
+			case <-time.After(10 * time.Second):
+				t.Fatal("the query waits for the blocking operand")
+			}
+		})
+	}
+}
+
+// blockingQuerier fails to select failing, and selects blocking until its
+// context is done.
+type blockingQuerier struct {
+	storage.MockQuerier
+	err error
+}
+
+func (q *blockingQuerier) Select(ctx context.Context, _ bool, _ *storage.SelectHints, matchers ...*labels.Matcher) storage.SeriesSet {
+	for _, m := range matchers {
+		if m.Name == labels.MetricName && m.Matches("failing") {
+			return storage.ErrSeriesSet(q.err)
+		}
+	}
+	<-ctx.Done()
+	return storage.ErrSeriesSet(ctx.Err())
 }
 
 // failingQuerier selects failingSeriesSet.

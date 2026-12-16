@@ -11,6 +11,7 @@ import (
 
 	"github.com/thanos-io/promql-engine/execution/model"
 	"github.com/thanos-io/promql-engine/execution/telemetry"
+	"github.com/thanos-io/promql-engine/extlabels"
 	"github.com/thanos-io/promql-engine/query"
 	"github.com/thanos-io/promql-engine/warnings"
 
@@ -51,16 +52,19 @@ type vectorOperator struct {
 	// rhs lcOutputBase. Arithmetic and comparisons: the pairing of hc with lc
 	// is pair hcOutputBase[hc]+lcOutputOffset[lc] (offset is 0 without
 	// group_left/group_right includes), and its output is pairOutput[pair].
+	// High card series of a match group that give the same result labels
+	// share their pairs.
 	hcOutputBase   []uint64
 	lcOutputBase   []uint64
 	lcOutputOffset []uint64
 	pairOutput     []uint64
 
-	// For group_left and group_right, the uniqueness slot of each pair whose
-	// result labels another pair of its match group also gives (0 for the
-	// others), and the step at which each slot last produced a result.
-	pairSlot []uint32
-	slotTs   []int64
+	// The step at which each pair last matched, for group_left and
+	// group_right when several high card series share pairs. Nil otherwise.
+	pairTs []int64
+	// The step at which each output last got a result, when several pairs
+	// of different match groups give it. Nil otherwise.
+	outputTs []int64
 
 	lcJoinBuckets []*joinBucket
 	hcJoinBuckets []*joinBucket
@@ -172,31 +176,36 @@ func (o *vectorOperator) initOnce(ctx context.Context) error {
 }
 
 func (o *vectorOperator) init(ctx context.Context) error {
+	// Cancel the other side when one fails, then wait for it, so that it no
+	// longer runs when the query returns. The context is not canceled on
+	// success: operators may keep the one they get in Series for Next.
+	initCtx, cancel := context.WithCancelCause(ctx)
 	var highCardSide []labels.Labels
 	var errChan = make(chan error, 1)
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				errChan <- errors.Newf("unexpected panic: %v", r)
+				err := errors.Newf("unexpected panic: %v", r)
+				cancel(err)
+				errChan <- err
 			}
 			close(errChan)
 		}()
 		var err error
-		highCardSide, err = o.lhs.Series(ctx)
+		highCardSide, err = o.lhs.Series(initCtx)
 		if err != nil {
+			cancel(err)
 			errChan <- err
 		}
 	}()
 
-	lowCardSide, err := o.rhs.Series(ctx)
-	// Wait for the lhs even when the rhs failed, so that it no longer runs
-	// when the query returns.
-	lerr := <-errChan
+	lowCardSide, err := o.rhs.Series(initCtx)
 	if err != nil {
-		return err
+		cancel(err)
 	}
-	if lerr != nil {
-		return lerr
+	if lerr := <-errChan; err != nil || lerr != nil {
+		// The first error, not the cancellation it caused on the other side.
+		return context.Cause(initCtx)
 	}
 	o.lhsSampleIDs = highCardSide
 	o.rhsSampleIDs = lowCardSide
@@ -332,12 +341,12 @@ func (o *vectorOperator) execBinaryUnless(lhs, rhs model.StepVector, step *model
 	return nil
 }
 
-func (o *vectorOperator) computeBinaryPairing(hval, lval float64, hlhs, hrhs *histogram.FloatHistogram) (float64, *histogram.FloatHistogram, bool, warnings.Warnings, error) {
+func (o *vectorOperator) computeBinaryPairing(hval, lval float64, hhist, lhist *histogram.FloatHistogram) (float64, *histogram.FloatHistogram, bool, warnings.Warnings, error) {
 	// operand is not commutative so we need to address potential swapping
 	if o.matching.Card == parser.CardOneToMany {
-		return binOp(o.opType, lval, hval, hlhs, hrhs)
+		return binOp(o.opType, lval, hval, lhist, hhist)
 	}
-	return binOp(o.opType, hval, lval, hlhs, hrhs)
+	return binOp(o.opType, hval, lval, hhist, lhist)
 }
 
 func (o *vectorOperator) execBinaryArithmetic(ctx context.Context, lhs, rhs model.StepVector, step *model.StepVector) error {
@@ -372,6 +381,7 @@ func (o *vectorOperator) execBinaryArithmetic(ctx context.Context, lhs, rhs mode
 		}
 		jp.sid = sampleID
 		jp.val = lcs.Samples[i]
+		jp.histogramVal = nil
 		jp.ats = ts
 	}
 
@@ -388,6 +398,9 @@ func (o *vectorOperator) execBinaryArithmetic(ctx context.Context, lhs, rhs mode
 
 	sampleHint := len(hcs.Samples) + len(hcs.Histograms)
 	histogramHint := len(hcs.Samples) + len(hcs.Histograms)
+	// Like Prometheus, results with the same labels are an error once the
+	// whole step matched: a match error of the step comes first.
+	var duplicate bool
 
 	for i, histogramID := range hcs.HistogramIDs {
 		jp := o.hcJoinBuckets[histogramID]
@@ -407,34 +420,30 @@ func (o *vectorOperator) execBinaryArithmetic(ctx context.Context, lhs, rhs mode
 		}
 		if warn != 0 {
 			emitBinaryOpWarnings(ctx, warn, o.opType)
-			// For incompatible types, skip entirely - don't produce any output
-			if warn&warnings.WarnIncompatibleTypesInBinOp != 0 {
+			if warn&dropPairWarnings != 0 {
 				continue
 			}
 		}
 		pair := o.hcOutputBase[histogramID] + o.lcOutputOffset[jp.sid]
 		// Like Prometheus, check that matches are unique after dropping
-		// incompatible pairs but before filtering comparisons.
+		// pairs that give no result but before filtering comparisons.
 		if err := o.checkUniqueMatch(jp, pair, ts); err != nil {
 			return err
 		}
-		out := o.pairOutput[pair]
-
-		switch {
-		case o.returnBool:
-			h = nil
+		if o.returnBool {
+			v := 0.0
 			if keep {
-				step.AppendSampleWithSizeHint(out, 1.0, sampleHint)
-			} else {
-				step.AppendSampleWithSizeHint(out, 0.0, sampleHint)
+				v = 1.0
 			}
-		case !keep:
+			out := o.output(pair, ts, &duplicate)
+			step.AppendSampleWithSizeHint(out, v, sampleHint)
 			continue
 		}
-
-		if h != nil {
-			step.AppendHistogramWithSizeHint(out, h, histogramHint)
+		if !keep || h == nil {
+			continue
 		}
+		out := o.output(pair, ts, &duplicate)
+		step.AppendHistogramWithSizeHint(out, h, histogramHint)
 	}
 
 	for i, sampleID := range hcs.SampleIDs {
@@ -457,7 +466,7 @@ func (o *vectorOperator) execBinaryArithmetic(ctx context.Context, lhs, rhs mode
 		}
 		if warn != 0 {
 			emitBinaryOpWarnings(ctx, warn, o.opType)
-			if warn&warnings.WarnIncompatibleTypesInBinOp != 0 {
+			if warn&dropPairWarnings != 0 {
 				continue
 			}
 		}
@@ -465,12 +474,12 @@ func (o *vectorOperator) execBinaryArithmetic(ctx context.Context, lhs, rhs mode
 		if err := o.checkUniqueMatch(jp, pair, ts); err != nil {
 			return err
 		}
-		out := o.pairOutput[pair]
 
 		if jp.histogramVal != nil {
 			if !keep {
 				continue
 			}
+			out := o.output(pair, ts, &duplicate)
 			step.AppendHistogramWithSizeHint(out, h, histogramHint)
 			continue
 		}
@@ -482,10 +491,19 @@ func (o *vectorOperator) execBinaryArithmetic(ctx context.Context, lhs, rhs mode
 		} else if !keep {
 			continue
 		}
+		out := o.output(pair, ts, &duplicate)
 		step.AppendSampleWithSizeHint(out, val, sampleHint)
+	}
+	if duplicate {
+		return extlabels.ErrDuplicateLabelSet
 	}
 	return nil
 }
+
+// dropPairWarnings are the warnings of pairs that give no result: Prometheus
+// returns them as errors and drops the pair, before checking that matches
+// are unique.
+const dropPairWarnings = warnings.WarnIncompatibleTypesInBinOp | warnings.WarnCounterResetCollision
 
 func (o *vectorOperator) newManyToManyMatchErrorOnLowCardSide(originalSampleId, duplicateSampleId uint64) error {
 	side := rhBinOpSide
@@ -531,7 +549,7 @@ func (o *vectorOperator) initJoinTables(highCardSide, lowCardSide []labels.Label
 		if jb, ok := joinBucketsByHash[sig]; ok {
 			lcJoinBuckets[i] = jb
 		} else {
-			jb := joinBucket{ats: -1, bts: -1}
+			jb := joinBucket{ats: math.MinInt64, bts: math.MinInt64}
 			joinBucketsByHash[sig] = &jb
 			lcJoinBuckets[i] = &jb
 		}
@@ -542,7 +560,7 @@ func (o *vectorOperator) initJoinTables(highCardSide, lowCardSide []labels.Label
 		if jb, ok := joinBucketsByHash[sig]; ok {
 			hcJoinBuckets[i] = jb
 		} else {
-			jb := joinBucket{ats: -1, bts: -1}
+			jb := joinBucket{ats: math.MinInt64, bts: math.MinInt64}
 			joinBucketsByHash[sig] = &jb
 			hcJoinBuckets[i] = &jb
 		}
@@ -576,8 +594,7 @@ func (o *vectorOperator) initJoinTables(highCardSide, lowCardSide []labels.Label
 		}
 	default:
 		// rank low card series sharing a signature by their distinct included
-		// labels (a single rank 0 without includes), then give each high card
-		// series a contiguous output block indexed by that rank.
+		// labels (a single rank 0 without includes).
 		b := labels.NewBuilder(labels.EmptyLabels())
 		lcOutputOffset := make([]uint64, len(lowCardSide))
 		rankByHashBySig := make(map[uint64]map[uint64]uint64, len(lcHashToSeriesIDs))
@@ -600,60 +617,56 @@ func (o *vectorOperator) initJoinTables(highCardSide, lowCardSide []labels.Label
 			lcOutputOffset[i] = rank
 		}
 
-		// Give each high card series a contiguous block of pairs, indexed by
-		// rank. Pairs that give the same result labels share an output series,
-		// so pairs and output series are numbered separately.
+		// The result labels of a pair are the high card labels without the
+		// included ones, which the low card series of the rank then sets.
+		// High card series of a match group that are the same without their
+		// included labels therefore give the same results, and share a
+		// contiguous block of pairs, one per rank. Within a match group,
+		// distinct pairs give distinct result labels.
 		var (
 			pairOutput []uint64
-			// For group_left and group_right, the match group and result
-			// labels of each pair, and how many pairs share them.
-			grouped    = o.matching.Card != parser.CardOneToOne
-			pairKeys   [][2]uint64
-			keyCounts  map[[2]uint64]int
-			repeatKeys int
+			blocks     = make(map[[2]uint64]uint64)
+			// Whether a block has several high card series, and an output
+			// several pairs.
+			sharedBlocks  bool
+			outputPairs   []uint32
+			sharedOutputs bool
 		)
-		if grouped {
-			keyCounts = make(map[[2]uint64]int)
-		}
 		for i := range highCardSide {
 			sig := hcSampleIdToSignature[i]
 			reps, ok := repsBySig[sig]
 			if !ok {
 				continue
 			}
+			base := o.resultMetric(b, highCardSide[i], labels.EmptyLabels())
+			key := [2]uint64{sig, base.Hash()}
+			if block, ok := blocks[key]; ok {
+				hcOutputBase[i] = block
+				sharedBlocks = true
+				continue
+			}
 			hcOutputBase[i] = uint64(len(pairOutput))
+			blocks[key] = hcOutputBase[i]
 			for _, lc := range reps {
-				out := uint64(h.append(o.resultMetric(b, highCardSide[i], lowCardSide[lc])))
-				pairOutput = append(pairOutput, out)
-				if grouped {
-					key := [2]uint64{sig, out}
-					pairKeys = append(pairKeys, key)
-					if keyCounts[key]++; keyCounts[key] == 2 {
-						repeatKeys++
-					}
+				ls := base
+				if len(o.matching.Include) > 0 {
+					ls = o.resultMetric(b, highCardSide[i], lowCardSide[lc])
 				}
+				out := h.append(ls)
+				if out == len(outputPairs) {
+					outputPairs = append(outputPairs, 0)
+				}
+				if outputPairs[out]++; outputPairs[out] > 1 {
+					sharedOutputs = true
+				}
+				pairOutput = append(pairOutput, uint64(out))
 			}
 		}
-		// Only pairs whose match group and result labels repeat can break
-		// the uniqueness of grouped matches: give them a slot to track it.
-		if repeatKeys > 0 {
-			slots := make(map[[2]uint64]uint32, repeatKeys)
-			o.pairSlot = make([]uint32, len(pairOutput))
-			for p, key := range pairKeys {
-				if keyCounts[key] < 2 {
-					continue
-				}
-				slot, ok := slots[key]
-				if !ok {
-					slot = uint32(len(slots) + 1)
-					slots[key] = slot
-				}
-				o.pairSlot[p] = slot
-			}
-			o.slotTs = make([]int64, len(slots)+1)
-			for i := range o.slotTs {
-				o.slotTs[i] = math.MinInt64
-			}
+		if sharedBlocks && o.matching.Card != parser.CardOneToOne {
+			o.pairTs = newStepTable(len(pairOutput))
+		}
+		if sharedOutputs {
+			o.outputTs = newStepTable(len(h.ls))
 		}
 		o.lcOutputOffset = lcOutputOffset
 		o.pairOutput = pairOutput
@@ -667,7 +680,9 @@ func (o *vectorOperator) initJoinTables(highCardSide, lowCardSide []labels.Label
 // checkUniqueMatch returns an error if, at step ts, pair p of join bucket jp
 // is not a unique match. Like Prometheus, one-to-one matching allows a single
 // pair per match group, and with group_left or group_right the grouping labels
-// must ensure the pairs of a match group give distinct result labels.
+// must ensure the pairs of a match group give distinct result labels: as
+// distinct pairs of a match group do, two high card series must not match
+// with the same pair.
 func (o *vectorOperator) checkUniqueMatch(jp *joinBucket, p uint64, ts int64) error {
 	if o.matching.Card == parser.CardOneToOne {
 		// Hash collisions on the high card side are expected except if a one-to-one
@@ -678,18 +693,38 @@ func (o *vectorOperator) checkUniqueMatch(jp *joinBucket, p uint64, ts int64) er
 		jp.bts = ts
 		return nil
 	}
-	if o.pairSlot == nil {
+	if o.pairTs == nil {
 		return nil
 	}
-	slot := o.pairSlot[p]
-	if slot == 0 {
-		return nil
-	}
-	if o.slotTs[slot] == ts {
+	if o.pairTs[p] == ts {
 		return errors.New("multiple matches for labels: grouping labels must ensure unique matches")
 	}
-	o.slotTs[slot] = ts
+	o.pairTs[p] = ts
 	return nil
+}
+
+// output returns the output series of pair p, which has a result at step ts.
+// Like Prometheus, a step must not have two results with the same labels:
+// unique matches ensure it within a match group, but distinct match groups
+// may give the same labels. output sets duplicate when they do.
+func (o *vectorOperator) output(p uint64, ts int64, duplicate *bool) uint64 {
+	out := o.pairOutput[p]
+	if o.outputTs != nil {
+		if o.outputTs[out] == ts {
+			*duplicate = true
+		}
+		o.outputTs[out] = ts
+	}
+	return out
+}
+
+// newStepTable returns n steps that come before any timestamp.
+func newStepTable(n int) []int64 {
+	t := make([]int64, n)
+	for i := range t {
+		t[i] = math.MinInt64
+	}
+	return t
 }
 
 type joinHelper struct {
