@@ -148,7 +148,7 @@ func replaceMetricNameIfEqual(node parser.Expr, metricNameMapping map[string]str
 		if !ok {
 			return nil
 		}
-		RHS, ok := binOp.LHS.(*parser.VectorSelector)
+		RHS, ok := binOp.RHS.(*parser.VectorSelector)
 		if !ok {
 			return nil
 		}
@@ -197,7 +197,7 @@ func TestPropagateMatchersAgainstPrometheus(t *testing.T) {
 
 	opts := engine.Opts{Timeout: time.Hour, MaxSamples: 1e10}
 	optimizedOpts := opts
-	optimizedOpts.LogicalOptimizers = []logicalplan.Optimizer{logicalplan.PropagateMatchersOptimizer{}}
+	optimizedOpts.LogicalOptimizers = logicalplan.AllOptimizers
 	for _, query := range []string{
 		// Matchers of the empty value and of all non-empty values.
 		`a{x=""} + b{x="prod"}`,
@@ -211,6 +211,10 @@ func TestPropagateMatchersAgainstPrometheus(t *testing.T) {
 		// Values with regexp characters.
 		`c{x!="a+b"} + d{x!="z"}`,
 		`a{x!="["} + b{x!="z"}`,
+		`a{x!="\xff"} + b{x!="v|z"}`,
+		// Several matchers on a label.
+		`a{x="prod",x!=".*"} + b{x!="dev"}`,
+		`{__name__="absent",__name__=~"(?i)a",x!=".*"} + b{x!="other"}`,
 	} {
 		t.Run(query, func(t *testing.T) {
 			ctx := context.Background()
@@ -221,7 +225,10 @@ func TestPropagateMatchersAgainstPrometheus(t *testing.T) {
 			newQ, err := engine.New(optimizedOpts).NewInstantQuery(ctx, storage, nil, query, time.Unix(0, 0))
 			testutil.Ok(t, err)
 			defer newQ.Close()
-			testutil.WithGoCmp(comparer).Equals(t, oldQ.Exec(ctx), newQ.Exec(ctx))
+			oldResult, newResult := oldQ.Exec(ctx), newQ.Exec(ctx)
+			testutil.Ok(t, oldResult.Err)
+			testutil.Ok(t, newResult.Err)
+			testutil.WithGoCmp(comparer).Equals(t, oldResult, newResult)
 		})
 	}
 }

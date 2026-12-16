@@ -62,6 +62,11 @@ func propagateMatchers(binOp *Binary) {
 	if !ok {
 		return
 	}
+	// Matchers are merged by label: a selector with several matchers on a
+	// label would lose all but one of them.
+	if hasRepeatedLabel(lhSelector.LabelMatchers) || hasRepeatedLabel(rhSelector.LabelMatchers) {
+		return
+	}
 	// Only handle vector selectors with equal metric name matcher now.
 	lhMetricNameMatcher := extractMetricNameMatcher(lhSelector.LabelMatchers)
 	if lhMetricNameMatcher == nil || lhMetricNameMatcher.Type != labels.MatchEqual {
@@ -158,6 +163,18 @@ func makeUnion(lhMatchers map[string]*labels.Matcher, rhMatchers map[string]*lab
 	return union, false
 }
 
+// hasRepeatedLabel reports whether several matchers apply to a label.
+func hasRepeatedLabel(matchers []*labels.Matcher) bool {
+	seen := make(map[string]struct{}, len(matchers))
+	for _, m := range matchers {
+		if _, ok := seen[m.Name]; ok {
+			return true
+		}
+		seen[m.Name] = struct{}{}
+	}
+	return false
+}
+
 func toMatcherMap(matchers []*labels.Matcher) map[string]*labels.Matcher {
 	lhMatchers := make(map[string]*labels.Matcher)
 	for _, m := range matchers {
@@ -244,7 +261,12 @@ func mergeMatcher(existingMatcher *labels.Matcher, newMatcher *labels.Matcher) (
 
 	if existingMatcher.Type == labels.MatchNotEqual && newMatcher.Type == labels.MatchNotEqual {
 		value := regexp.QuoteMeta(existingMatcher.Value) + "|" + regexp.QuoteMeta(newMatcher.Value)
-		return labels.MustNewMatcher(labels.MatchNotRegexp, existingMatcher.Name, value), false
+		// The values may not make a valid regexp, such as invalid UTF-8.
+		m, err := labels.NewMatcher(labels.MatchNotRegexp, existingMatcher.Name, value)
+		if err != nil {
+			return nil, true
+		}
+		return m, false
 	}
 	// One equal matcher with another matcher type. Always use equal matcher to scope down.
 	if existingMatcher.Type == labels.MatchEqual || newMatcher.Type == labels.MatchEqual {

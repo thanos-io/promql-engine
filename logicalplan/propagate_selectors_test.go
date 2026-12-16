@@ -217,6 +217,37 @@ func TestMergeMatcher(t *testing.T) {
 	}
 }
 
+// TestMergeMatcherIntersects checks that every merged matcher matches exactly
+// the values both of its matchers match.
+func TestMergeMatcherIntersects(t *testing.T) {
+	var matchers []*labels.Matcher
+	for _, v := range []string{"", "a", "b", "a+b", "[", "v|z", ".*", ".+"} {
+		for _, typ := range []labels.MatchType{labels.MatchEqual, labels.MatchNotEqual, labels.MatchRegexp, labels.MatchNotRegexp} {
+			if m, err := labels.NewMatcher(typ, "label", v); err == nil {
+				matchers = append(matchers, m)
+			}
+		}
+	}
+	for _, v := range []string{"a|b", "(?i)A", "a.*", "a?"} {
+		matchers = append(matchers,
+			labels.MustNewMatcher(labels.MatchRegexp, "label", v),
+			labels.MustNewMatcher(labels.MatchNotRegexp, "label", v),
+		)
+	}
+	values := []string{"", "a", "b", "A", "a+b", "aab", "[", "v|z", "v", "z", ".*", ".+", "ab", "a\nb"}
+	for _, l := range matchers {
+		for _, r := range matchers {
+			merged, stop := mergeMatcher(l, r)
+			if stop {
+				continue
+			}
+			for _, v := range values {
+				testutil.Equals(t, l.Matches(v) && r.Matches(v), merged.Matches(v), "%s and %s on %q", l, r, v)
+			}
+		}
+	}
+}
+
 func TestPropagateMatchers(t *testing.T) {
 	cases := []struct {
 		name     string
