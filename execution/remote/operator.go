@@ -118,17 +118,18 @@ func (s *storageAdapter) GetSeries(ctx context.Context, _, _ int) ([]promstorage
 
 func (s *storageAdapter) executeQuery(ctx context.Context) {
 	result := s.query.Exec(ctx)
-	// Read the remote stats once, as soon as the query ran, including when it
-	// failed, like the series a selector reads before an error.
-	if st := s.query.Stats(); st != nil && st.Samples != nil {
-		s.samples.IncrementSeries(st.Samples.TotalSeries)
-	}
 	for _, w := range result.Warnings {
 		warnings.AddToContext(w, ctx)
 	}
 	if result.Err != nil {
+		// A failed query can return while its operators still read, so its
+		// stats cannot be read safely: its series are not counted.
 		s.err = errors.Wrap(result.Err, "remote exec error")
 		return
+	}
+	// Read the remote stats once, as soon as the query ran.
+	if st := s.query.Stats(); st != nil && st.Samples != nil {
+		s.samples.IncrementSeries(st.Samples.TotalSeries)
 	}
 	switch val := result.Value.(type) {
 	case promql.Matrix:

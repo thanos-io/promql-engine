@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"slices"
 	"sync"
 
 	"github.com/thanos-io/promql-engine/execution/model"
@@ -68,7 +69,9 @@ func (a *AnalyzeOutputNode) aggregateSamples() {
 			a.totalSamples += nodeSamples.TotalSamples
 			a.totalSeries += nodeSamples.TotalSeries
 			a.peakSamples += int64(nodeSamples.PeakSamples)
-			a.totalSamplesPerStep = nodeSamples.TotalSamplesPerStep
+			// Copy the steps of the operator, which this adds its children to:
+			// each call of Stats builds its own tree.
+			a.totalSamplesPerStep = slices.Clone(nodeSamples.TotalSamplesPerStep)
 		}
 
 		for _, child := range a.Children {
