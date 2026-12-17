@@ -131,6 +131,42 @@ func TestPromqlAcceptance(t *testing.T) {
 	})
 }
 
+func TestGroupedAggregationLabels(t *testing.T) {
+	const input = `
+load 1m
+  requests_total{instance="a",service="api"} 1 2
+  requests_total{instance="b",service="web"} 3 4
+  requests_total{instance="c",service="api"} 5 6
+  requests_total{instance="d"} 7 8
+  other_total{instance="e",service="api"} 9 10
+
+eval instant at 1m sum by (service) ({__name__=~"requests_total|other_total"})
+  {service="api"} 18
+  {service="web"} 4
+  {} 8
+
+eval instant at 1m sum without (instance) ({__name__=~"requests_total|other_total"})
+  {service="api"} 18
+  {service="web"} 4
+  {} 8
+
+eval instant at 1m sum by (__name__, service) ({__name__=~"requests_total|other_total"})
+  requests_total{service="api"} 8
+  requests_total{service="web"} 4
+  requests_total 8
+  other_total{service="api"} 10
+
+eval range from 0m to 1m step 1m sum by (service) (requests_total)
+  {service="api"} 6 8
+  {service="web"} 3 4
+  {} 7 8
+`
+	ng := engine.New(engine.Opts{Timeout: time.Minute, MaxSamples: 1000})
+	promqltest.RunTestWithStorage(t, input, ng, func(t testing.TB) storage.Storage {
+		return teststorage.New(t)
+	})
+}
+
 func TestVectorSelectorWithGaps(t *testing.T) {
 	t.Parallel()
 	opts := engine.Opts{

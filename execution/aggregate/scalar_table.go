@@ -158,7 +158,23 @@ func hashMetric(
 	groupingSet map[string]struct{},
 	buf []byte,
 ) (uint64, labels.Labels) {
+	return groupHash(metric, without, grouping, buf), groupLabels(&builder, metric, without, groupingSet)
+}
+
+func groupHash(metric labels.Labels, without bool, grouping []string, buf []byte) uint64 {
 	buf = buf[:0]
+	if without {
+		hash, _ := metric.HashWithoutLabels(buf, grouping...)
+		return hash
+	}
+	if len(grouping) == 0 {
+		return 0
+	}
+	hash, _ := metric.HashForLabels(buf, grouping...)
+	return hash
+}
+
+func groupLabels(builder *labels.ScratchBuilder, metric labels.Labels, without bool, groupingSet map[string]struct{}) labels.Labels {
 	builder.Reset()
 
 	if without {
@@ -171,12 +187,11 @@ func hashMetric(
 			}
 			builder.Add(lbl.Name, lbl.Value)
 		})
-		key, _ := metric.HashWithoutLabels(buf, grouping...)
-		return key, builder.Labels()
+		return builder.Labels()
 	}
 
-	if len(grouping) == 0 {
-		return 0, labels.Labels{}
+	if len(groupingSet) == 0 {
+		return labels.Labels{}
 	}
 
 	metric.Range(func(lbl labels.Label) {
@@ -185,8 +200,7 @@ func hashMetric(
 		}
 		builder.Add(lbl.Name, lbl.Value)
 	})
-	key, _ := metric.HashForLabels(buf, grouping...)
-	return key, builder.Labels()
+	return builder.Labels()
 }
 
 // doing it the prometheus way

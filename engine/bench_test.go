@@ -112,6 +112,50 @@ func BenchmarkSingleQuery(b *testing.B) {
 	}
 }
 
+func BenchmarkGroupedAggregation(b *testing.B) {
+	store := teststorage.LoadedStorage(b, synthesizeWideLoad(32, 128, 6, 20))
+	defer store.Close()
+	ng := engine.New(engine.Opts{
+		Timeout:           time.Minute,
+		MaxSamples:        50_000_000,
+		SelectorBatchSize: 256,
+	})
+	ctx := context.Background()
+	start := time.Unix(0, 0)
+	end := start.Add(5 * time.Minute)
+	cases := []struct {
+		name string
+		expr string
+	}{
+		{"by", `sum by (pod) (http_requests_total)`},
+		{"without", `sum without (container, label_00, label_01, label_02) (http_requests_total)`},
+		{"distinct", `sum by (pod, container) (http_requests_total)`},
+		{"selector", `http_requests_total`},
+	}
+	for _, tc := range cases {
+		b.Run(tc.name+"/instant", func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				query, err := ng.NewInstantQuery(ctx, store, nil, tc.expr, end)
+				testutil.Ok(b, err)
+				result := query.Exec(ctx)
+				query.Close()
+				testutil.Ok(b, result.Err)
+			}
+		})
+		b.Run(tc.name+"/range", func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				query, err := ng.NewRangeQuery(ctx, store, nil, tc.expr, start, end, 30*time.Second)
+				testutil.Ok(b, err)
+				result := query.Exec(ctx)
+				query.Close()
+				testutil.Ok(b, result.Err)
+			}
+		})
+	}
+}
+
 func BenchmarkRangeQuery(b *testing.B) {
 	samplesPerHour := 60 * 2
 	sixHourDataset := setupStorage(b, 1000, 3, 6*samplesPerHour)

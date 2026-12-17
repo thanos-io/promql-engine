@@ -247,11 +247,12 @@ func (a *aggregate) initializeScalarTables(ctx context.Context) ([]aggregateTabl
 		labelsMap[lblName] = struct{}{}
 	}
 	for i := range series {
-		hash, lbls := hashMetric(builder, series[i], !a.by, a.labels, labelsMap, hashingBuf)
+		metric := series[i]
+		hash := groupHash(metric, !a.by, a.labels, hashingBuf)
 		output, ok := outputMap[hash]
 		if !ok {
 			output = &model.Series{
-				Metric: lbls,
+				Metric: groupLabels(&builder, metric, !a.by, labelsMap),
 				ID:     uint64(len(outputCache)),
 			}
 			outputMap[hash] = output
