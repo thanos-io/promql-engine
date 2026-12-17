@@ -100,6 +100,14 @@ type Opts struct {
 	// This will default to false.
 	EnableXFunctions bool
 
+	// EnableStartTimestamps uses native start timestamps from the built-in Prometheus
+	// scanners for float and histogram counters: rate, increase, irate, resets, xrate,
+	// and anchored rate and increase. With this enabled, ordinary rate and
+	// increase retain all samples in each range window to compare adjacent starts.
+	// Prometheus query options can disable it, but cannot turn it on per query.
+	// It is not supported with custom scanners or distributed execution.
+	EnableStartTimestamps bool
+
 	// EnableAnalysis enables query analysis.
 	EnableAnalysis bool
 
@@ -116,6 +124,8 @@ type QueryOpts struct {
 	LookbackDeltaParam      time.Duration
 	EnablePerStepStatsParam bool
 
+	disableStartTimestamps bool // Explicit opt-out from promql.QueryOpts.
+
 	// DecodingConcurrency can be used to override the DecodingConcurrency engine setting.
 	DecodingConcurrency int
 
@@ -129,19 +139,34 @@ type QueryOpts struct {
 func (opts QueryOpts) LookbackDelta() time.Duration { return opts.LookbackDeltaParam }
 func (opts QueryOpts) EnablePerStepStats() bool     { return opts.EnablePerStepStatsParam }
 
-// UseStartTimestamps disables unsupported start-timestamp evaluation.
+// UseStartTimestamps opts out when these options are passed to Prometheus.
+// A Thanos Engine uses its own EnableStartTimestamps setting for native QueryOpts.
 func (QueryOpts) UseStartTimestamps() *bool { return new(false) }
 
-func fromPromQLOpts(opts promql.QueryOpts) (*QueryOpts, error) {
-	if opts == nil {
+func fromPromQLOpts(opts promql.QueryOpts, enableStartTimestamps bool) (*QueryOpts, error) {
+	var disabled bool
+	switch opts := opts.(type) {
+	case nil:
 		return &QueryOpts{}, nil
-	}
-	if enabled := opts.UseStartTimestamps(); enabled != nil && *enabled {
-		return nil, errors.Wrap(parse.ErrNotImplemented, "start-timestamp evaluation")
+	case QueryOpts:
+		disabled = opts.disableStartTimestamps
+	case *QueryOpts:
+		if opts == nil {
+			return &QueryOpts{}, nil
+		}
+		disabled = opts.disableStartTimestamps
+	default:
+		if enabled := opts.UseStartTimestamps(); enabled != nil {
+			if *enabled && !enableStartTimestamps {
+				return nil, errors.Wrap(parse.ErrNotImplemented, "start-timestamp evaluation")
+			}
+			disabled = !*enabled
+		}
 	}
 	return &QueryOpts{
 		LookbackDeltaParam:      opts.LookbackDelta(),
 		EnablePerStepStatsParam: opts.EnablePerStepStats(),
+		disableStartTimestamps:  disabled,
 	}, nil
 }
 
@@ -223,14 +248,15 @@ func NewWithScanners(opts Opts, scanners engstorage.Scanners) *Engine {
 
 		disableDuplicateLabelChecks: opts.DisableDuplicateLabelChecks,
 
-		logger:             opts.Logger,
-		lookbackDelta:      opts.LookbackDelta,
-		enablePerStepStats: opts.EnablePerStepStats,
-		logicalOptimizers:  opts.LogicalOptimizers,
-		timeout:            opts.Timeout,
-		metrics:            metrics,
-		extLookbackDelta:   opts.ExtLookbackDelta,
-		enableAnalysis:     opts.EnableAnalysis,
+		logger:                opts.Logger,
+		lookbackDelta:         opts.LookbackDelta,
+		enablePerStepStats:    opts.EnablePerStepStats,
+		enableStartTimestamps: opts.EnableStartTimestamps,
+		logicalOptimizers:     opts.LogicalOptimizers,
+		timeout:               opts.Timeout,
+		metrics:               metrics,
+		extLookbackDelta:      opts.ExtLookbackDelta,
+		enableAnalysis:        opts.EnableAnalysis,
 		noStepSubqueryIntervalFn: func(d time.Duration) time.Duration {
 			return time.Duration(opts.NoStepSubqueryIntervalFn(d.Milliseconds()) * 1000000)
 		},
@@ -252,12 +278,13 @@ type Engine struct {
 
 	disableDuplicateLabelChecks bool
 
-	logger             *slog.Logger
-	lookbackDelta      time.Duration
-	enablePerStepStats bool
-	logicalOptimizers  []logicalplan.Optimizer
-	timeout            time.Duration
-	metrics            *engineMetrics
+	logger                *slog.Logger
+	lookbackDelta         time.Duration
+	enablePerStepStats    bool
+	enableStartTimestamps bool
+	logicalOptimizers     []logicalplan.Optimizer
+	timeout               time.Duration
+	metrics               *engineMetrics
 
 	extLookbackDelta         time.Duration
 	decodingConcurrency      int
@@ -462,7 +489,7 @@ func (e *Engine) MakeRangeQueryFromPlan(ctx context.Context, q storage.Queryable
 
 // NewInstantQuery implements the promql.Engine interface.
 func (e *Engine) NewInstantQuery(ctx context.Context, q storage.Queryable, opts promql.QueryOpts, qs string, ts time.Time) (promql.Query, error) {
-	qOpts, err := fromPromQLOpts(opts)
+	qOpts, err := fromPromQLOpts(opts, e.enableStartTimestamps)
 	if err != nil {
 		return nil, err
 	}
@@ -471,7 +498,7 @@ func (e *Engine) NewInstantQuery(ctx context.Context, q storage.Queryable, opts 
 
 // NewRangeQuery implements the promql.Engine interface.
 func (e *Engine) NewRangeQuery(ctx context.Context, q storage.Queryable, opts promql.QueryOpts, qs string, start, end time.Time, step time.Duration) (promql.Query, error) {
-	qOpts, err := fromPromQLOpts(opts)
+	qOpts, err := fromPromQLOpts(opts, e.enableStartTimestamps)
 	if err != nil {
 		return nil, err
 	}
@@ -486,6 +513,7 @@ func (e *Engine) makeQueryOpts(start time.Time, end time.Time, step time.Duratio
 		StepsBatch:               stepsBatch,
 		LookbackDelta:            e.lookbackDelta,
 		EnablePerStepStats:       e.enablePerStepStats,
+		EnableStartTimestamps:    e.enableStartTimestamps,
 		ExtLookbackDelta:         e.extLookbackDelta,
 		EnableAnalysis:           e.enableAnalysis,
 		NoStepSubqueryIntervalFn: e.noStepSubqueryIntervalFn,
@@ -497,6 +525,9 @@ func (e *Engine) makeQueryOpts(start time.Time, end time.Time, step time.Duratio
 		return res
 	}
 
+	if opts.disableStartTimestamps {
+		res.EnableStartTimestamps = false
+	}
 	if opts.LookbackDelta() > 0 {
 		res.LookbackDelta = opts.LookbackDelta()
 	}
@@ -507,7 +538,6 @@ func (e *Engine) makeQueryOpts(start time.Time, end time.Time, step time.Duratio
 	if opts.DecodingConcurrency != 0 {
 		res.DecodingConcurrency = opts.DecodingConcurrency
 	}
-
 	return res
 }
 
@@ -526,6 +556,24 @@ func (e *Engine) getLogicalOptimizers(opts *QueryOpts) []logicalplan.Optimizer {
 }
 
 func (e *Engine) storageScanners(queryable storage.Queryable, qOpts *query.Options, lplan logicalplan.Plan) (engstorage.Scanners, error) {
+	if qOpts.EnableStartTimestamps {
+		if e.scanners != nil {
+			return nil, errors.Wrap(parse.ErrNotImplemented, "start timestamps with custom scanners")
+		}
+		// Inspect the optimized plan so this also covers remote nodes supplied
+		// directly or inserted by a caller's logical optimizer.
+		root := lplan.Root()
+		var remote bool
+		logicalplan.Traverse(&root, func(node *logicalplan.Node) {
+			switch (*node).Type() {
+			case logicalplan.RemoteExecutionNode, logicalplan.RemoteMergeNode:
+				remote = true
+			}
+		})
+		if remote {
+			return nil, errors.Wrap(parse.ErrNotImplemented, "start timestamps with distributed execution")
+		}
+	}
 	if e.scanners == nil {
 		return promstorage.NewPrometheusScanners(queryable, qOpts, lplan)
 	}

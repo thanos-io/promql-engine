@@ -50,6 +50,122 @@ func TestExtendedVectorsAcceptance(t *testing.T) {
 	})
 }
 
+func TestExtendedCounterStartTimestamps(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	// At 30s the left edge is 18s. xrate scales by the sampled interval
+	// when it admits an anchor and covers the right edge; anchored rate
+	// always divides by the requested range.
+	for _, tc := range []struct {
+		name            string
+		times, starts   []int64
+		values          []float64
+		disabled        bool
+		xrate, increase float64
+	}{
+		{"upward reset in range", []int64{20, 30}, []int64{1000, 20000}, []float64{5, 7}, false, 7.0 / 12, 7},
+		{"same start", []int64{20, 30}, []int64{1000, 1000}, []float64{5, 7}, false, 2.0 / 12, 2},
+		{"unknown start at previous sample", []int64{20, 30}, []int64{0, 20000}, []float64{5, 7}, false, 2.0 / 12, 2},
+		{"start at current sample", []int64{20, 30}, []int64{1000, 30000}, []float64{5, 7}, false, 2.0 / 12, 2},
+		{"disabled", []int64{20, 30}, []int64{1000, 20000}, []float64{5, 7}, true, 2.0 / 12, 2},
+		{"anchor at left edge", []int64{18, 30}, []int64{1000, 18000}, []float64{5, 7}, false, 7.0 / 12, 7},
+		{"new start before left edge but after anchor", []int64{15, 30}, []int64{1000, 17000}, []float64{5, 7}, false, 7.0 / 15, 7},
+		{"anchor discarded only by xrate", []int64{2, 29, 30}, []int64{1000, 2000, 2000}, []float64{5, 7, 8}, false, 1.0 / 12, 8},
+		{"anchor discarded by both", []int64{1, 29, 30}, []int64{500, 1000, 1000}, []float64{5, 7, 8}, false, 1.0 / 12, 1},
+		{"single sample does not use a virtual zero", []int64{30}, []int64{20000}, []float64{7}, false, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := engine.New(engine.Opts{
+				EnableStartTimestamps:       !tc.disabled,
+				EnableXFunctions:            true,
+				EnableExperimentalFunctions: true,
+				LookbackDelta:               17 * time.Second,
+				Timeout:                     time.Minute,
+				MaxSamples:                  1000,
+			})
+			for _, nativeHistogram := range []bool{false, true} {
+				name := "float"
+				if nativeHistogram {
+					name = "histogram"
+				}
+				t.Run(name, func(t *testing.T) {
+					store := storageWithMockSeries(counterSeriesWithStarts(tc.times, tc.values, tc.starts, nativeHistogram))
+					for _, q := range []struct {
+						expr string
+						want float64
+					}{
+						{"xrate(counter_total[12s])", tc.xrate},
+						{"rate(counter_total[12s] anchored)", tc.increase / 12},
+						{"increase(counter_total[12s] anchored)", tc.increase},
+					} {
+						t.Run(q.expr, func(t *testing.T) {
+							query, err := e.NewInstantQuery(ctx, store, nil, q.expr, time.Unix(30, 0))
+							testutil.Ok(t, err)
+							defer query.Close()
+							result := query.Exec(ctx)
+							testutil.Ok(t, result.Err)
+							vec := result.Value.(promql.Vector)
+							if nativeHistogram && len(tc.times) == 1 && q.expr == "xrate(counter_total[12s])" {
+								testutil.Equals(t, 0, len(vec))
+								return
+							}
+							testutil.Equals(t, 1, len(vec))
+							got := vec[0].F
+							if nativeHistogram {
+								testutil.Assert(t, vec[0].H != nil)
+								got = vec[0].H.Count
+							}
+							testutil.Assert(t, math.Abs(got-q.want) < 1e-12, "got %v, want %v", got, q.want)
+						})
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestExtendedCounterStartTimestampsAcrossQuerySteps(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	e := engine.New(engine.Opts{EnableStartTimestamps: true, EnableXFunctions: true, EnableExperimentalFunctions: true, Timeout: time.Minute, MaxSamples: 1000})
+	// At the second step, the first sample becomes the anchor and the second
+	// was prefetched. Both must retain their starts to detect the reset.
+	for _, tc := range []struct {
+		name, expr string
+		histogram  bool
+		want       []float64
+	}{
+		{"float xrate", "xrate(counter_total[12s])", false, []float64{0, 7.0 / 10}},
+		{"float anchored", "increase(counter_total[12s] anchored)", false, []float64{0, 7}},
+		{"float xincrease", "xincrease(counter_total[12s])", false, []float64{5, 2}},
+		{"histogram xrate", "xrate(counter_total[12s])", true, []float64{7.0 / 10}},
+		{"histogram anchored", "increase(counter_total[12s] anchored)", true, []float64{0, 7}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := storageWithMockSeries(counterSeriesWithStarts([]int64{20, 30}, []float64{5, 7}, []int64{1000, 20000}, tc.histogram))
+			q, err := e.NewRangeQuery(ctx, store, nil,
+				tc.expr, time.Unix(20, 0), time.Unix(32, 0), 12*time.Second)
+			testutil.Ok(t, err)
+			defer q.Close()
+			result := q.Exec(ctx)
+			testutil.Ok(t, result.Err)
+			matrix := result.Value.(promql.Matrix)
+			testutil.Equals(t, 1, len(matrix))
+			if tc.histogram {
+				testutil.Equals(t, len(tc.want), len(matrix[0].Histograms))
+				for i, point := range matrix[0].Histograms {
+					testutil.Assert(t, math.Abs(point.H.Count-tc.want[i]) < 1e-12, "at %v: got %v, want %v", point.T, point.H.Count, tc.want[i])
+				}
+				return
+			}
+			testutil.Equals(t, len(tc.want), len(matrix[0].Floats))
+			for i, point := range matrix[0].Floats {
+				testutil.Assert(t, math.Abs(point.F-tc.want[i]) < 1e-12, "at %v: got %v, want %v", point.T, point.F, tc.want[i])
+			}
+		})
+	}
+}
+
 const (
 	counterHistograms = `{{schema:0 sum:5 count:4 buckets:[1 2 1]}} {{schema:0 sum:6 count:5 buckets:[1 2 2]}} {{schema:0 sum:9 count:7 buckets:[2 3 2]}} {{schema:0 sum:2 count:1 buckets:[1]}} {{schema:0 sum:4 count:3 buckets:[1 1 1]}} {{schema:0 sum:8 count:6 buckets:[2 2 2]}}`
 	gaugeHistograms   = `{{schema:0 sum:5 count:4 buckets:[1 2 1] counter_reset_hint:gauge}} {{schema:0 sum:3 count:2 buckets:[1 1] counter_reset_hint:gauge}} {{schema:0 sum:7 count:6 buckets:[2 2 2] counter_reset_hint:gauge}}`

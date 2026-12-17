@@ -28,8 +28,9 @@ type Buffer interface {
 func Empty(b Buffer) bool { return b.MaxT() == math.MinInt64 }
 
 type Value struct {
-	F float64
-	H *histogram.FloatHistogram
+	F  float64
+	H  *histogram.FloatHistogram
+	ST int64 // Start timestamp; zero means unknown.
 }
 
 type Sample struct {
@@ -107,7 +108,7 @@ func valueSampleCount(v Value) int {
 
 func setSample(dst *Sample, t int64, v Value) {
 	dst.T = t
-	dst.V.F = v.F
+	dst.V.F, dst.V.ST = v.F, v.ST
 	if v.H == nil {
 		dst.V.H = nil
 		return
