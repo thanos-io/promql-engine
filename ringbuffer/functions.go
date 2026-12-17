@@ -6,6 +6,7 @@ package ringbuffer
 import (
 	"math"
 	"sort"
+	"time"
 
 	"github.com/thanos-io/promql-engine/compute"
 	"github.com/thanos-io/promql-engine/execution/parse"
@@ -560,7 +561,7 @@ func extrapolatedRate(samples []Sample, numSamples int, isCounter, isRate bool, 
 
 	factor := (sampledInterval + durationToStart + durationToEnd) / sampledInterval
 	if isRate {
-		factor /= float64(selectRange) / 1000
+		factor /= rangeSeconds(selectRange)
 	}
 	if resultHistogram == nil {
 		resultValue *= factor
@@ -690,7 +691,7 @@ func extendedRate(samples []Sample, isCounter, isRate bool, stepTime int64, sele
 		}
 		if isRate {
 			// Convert to per-second.
-			factor /= float64(selectRange) / 1000
+			factor /= rangeSeconds(selectRange)
 		}
 		resultHistogram.Mul(factor)
 
@@ -796,6 +797,12 @@ func sameHistogramValues(samples []Sample) bool {
 	return true
 }
 
+// rangeSeconds converts a range in milliseconds to seconds like Prometheus does.
+// Dividing the milliseconds by 1000 rounds differently for some ranges.
+func rangeSeconds(rangeMillis int64) float64 {
+	return (time.Duration(rangeMillis) * time.Millisecond).Seconds()
+}
+
 // extendedRangeRate implements rate, increase and delta for the anchored and
 // smoothed modifiers from Prometheus proposal 0052. It takes the values at the
 // range boundaries, either by picking real samples (anchored) or by
@@ -862,7 +869,7 @@ func extendedRangeRate(f FunctionArgs, isCounter, isRate bool) (float64, *histog
 		resultValue += correctForCounterResets(left, right, samples[firstSampleIndex:lastSampleIndex+1])
 	}
 	if isRate {
-		resultValue /= float64(f.SelectRange) / 1000
+		resultValue /= rangeSeconds(f.SelectRange)
 	}
 
 	return resultValue, nil, true, 0, nil
@@ -884,7 +891,7 @@ func extendedHistogramRate(samples []Sample, first, last int, rangeStart, rangeE
 		}
 	}
 
-	left, w, err := pickOrInterpolateLeftHistogram(samples, first, rangeStart, smoothed, isCounter)
+	left, ignoreResetAfterLeft, w, err := pickOrInterpolateLeftHistogram(samples, first, rangeStart, smoothed, isCounter)
 	warn |= w
 	if err != nil {
 		return nil, warn | histogramErrorWarning(err)
@@ -908,7 +915,7 @@ func extendedHistogramRate(samples []Sample, first, last int, rangeStart, rangeE
 	}
 
 	if isCounter {
-		correction, w, ok := correctForCounterResetsHistogram(samples, first, last, left, right, rangeStart, smoothed)
+		correction, w, ok := correctForCounterResetsHistogram(samples, first, last, left, right, rangeStart, rangeEnd, ignoreResetAfterLeft)
 		warn |= w
 		if !ok {
 			return nil, warn
@@ -922,7 +929,7 @@ func extendedHistogramRate(samples []Sample, first, last int, rangeStart, rangeE
 		}
 	}
 	if isRate {
-		result.Div(float64(selectRange) / 1000)
+		result.Div(rangeSeconds(selectRange))
 	}
 
 	result.CounterResetHint = histogram.GaugeType
@@ -959,12 +966,16 @@ func pickOrInterpolateRight(samples []Sample, last int, rangeEnd int64, smoothed
 }
 
 // pickOrInterpolateLeftHistogram is pickOrInterpolateLeft for histograms. It
-// always returns a copy.
-func pickOrInterpolateLeftHistogram(samples []Sample, first int, rangeStart int64, smoothed, isCounter bool) (*histogram.FloatHistogram, warnings.Warnings, error) {
+// always returns a copy. The returned boolean tells to not detect a counter
+// reset between the returned histogram and the one that follows it: either the
+// interpolation already accounts for it, or the returned histogram is a copy of
+// the one that follows, whose reset hint is about samples before the range.
+func pickOrInterpolateLeftHistogram(samples []Sample, first int, rangeStart int64, smoothed, isCounter bool) (*histogram.FloatHistogram, bool, warnings.Warnings, error) {
 	if smoothed && samples[first].T < rangeStart && first+1 < len(samples) {
-		return InterpolateHistograms(samples[first].V.H, samples[first].T, samples[first+1].V.H, samples[first+1].T, rangeStart, isCounter)
+		h, warn, err := InterpolateHistograms(samples[first].V.H, samples[first].T, samples[first+1].V.H, samples[first+1].T, rangeStart, isCounter)
+		return h, true, warn, err
 	}
-	return samples[first].V.H.Copy(), 0, nil
+	return samples[first].V.H.Copy(), samples[first].T > rangeStart, 0, nil
 }
 
 // pickOrInterpolateRightHistogram is pickOrInterpolateRight for histograms. It
@@ -973,7 +984,13 @@ func pickOrInterpolateRightHistogram(samples []Sample, last int, rangeEnd int64,
 	if smoothed && last > 0 && samples[last].T > rangeEnd {
 		return InterpolateHistograms(samples[last-1].V.H, samples[last-1].T, samples[last].V.H, samples[last].T, rangeEnd, isCounter)
 	}
-	return samples[last].V.H.Copy(), 0, nil
+	h := samples[last].V.H.Copy()
+	if samples[last].T < rangeEnd && h.CounterResetHint == histogram.CounterReset {
+		// The sample itself is checked for a reset, its projection to the range
+		// end must not introduce another one.
+		h.CounterResetHint = histogram.NotCounterReset
+	}
+	return h, 0, nil
 }
 
 // interpolateAt performs linear interpolation between two samples at the given timestamp.
@@ -1055,26 +1072,17 @@ func correctForCounterResets(left, right float64, points []Sample) float64 {
 
 // correctForCounterResetsHistogram is correctForCounterResets for histograms
 // between the boundary samples first and last, whose boundary values are left
-// and right. It returns the accumulated correction (nil if there is none) and
+// and right. ignoreResetAfterLeft skips the reset check of the first histogram
+// after left. It returns the accumulated correction (nil if there is none) and
 // false if combining histograms failed. It mirrors the function of the same
-// name in Prometheus' promql/functions.go.
-func correctForCounterResetsHistogram(samples []Sample, first, last int, left, right *histogram.FloatHistogram, rangeStart int64, smoothed bool) (*histogram.FloatHistogram, warnings.Warnings, bool) {
-	// samples[first] is represented by left, so the loop starts one beyond.
-	from := first + 1
-	prev := left
-	if smoothed && samples[first].T < rangeStart && from < len(samples) && samples[from].V.H.DetectReset(samples[first].V.H) {
-		// The left interpolation spanned the reset between samples[first] and
-		// samples[first+1]. It is already accounted for, so compare the next
-		// sample against samples[first+1] instead.
-		prev = samples[from].V.H
-		from++
+// name in Prometheus' promql/functions.go, without start timestamps.
+func correctForCounterResetsHistogram(samples []Sample, first, last int, left, right *histogram.FloatHistogram, rangeStart, rangeEnd int64, ignoreResetAfterLeft bool) (*histogram.FloatHistogram, warnings.Warnings, bool) {
+	// Samples at or beyond the boundaries are represented by left and right.
+	if samples[first].T <= rangeStart {
+		first++
 	}
-	// samples[last] is excluded: right is either a copy of it or an
-	// interpolation that inherits its counter reset hint, so it would detect a
-	// reset against itself. The final check against right covers it.
-	to := last - 1
-	if from > to+1 {
-		return nil, 0, true
+	if samples[last].T >= rangeEnd {
+		last--
 	}
 
 	var (
@@ -1097,15 +1105,17 @@ func correctForCounterResetsHistogram(samples []Sample, first, last int, left, r
 		return true
 	}
 
-	for _, p := range samples[from : to+1] {
-		if p.V.H.DetectReset(prev) {
+	prev := left
+	for _, p := range samples[first : last+1] {
+		if !ignoreResetAfterLeft && p.V.H.DetectReset(prev) {
 			if !addCorrection(prev) {
 				return nil, warn, false
 			}
 		}
 		prev = p.V.H
+		ignoreResetAfterLeft = false
 	}
-	if right.DetectReset(prev) {
+	if !ignoreResetAfterLeft && right.DetectReset(prev) {
 		if !addCorrection(prev) {
 			return nil, warn, false
 		}
