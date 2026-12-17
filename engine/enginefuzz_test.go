@@ -323,6 +323,113 @@ func FuzzEnginePromQLSmithInstantQuery(f *testing.F) {
 	})
 }
 
+func FuzzRelabelChain(f *testing.F) {
+	f.Add(int64(0), uint32(0))
+	f.Add(int64(1), uint32(60))
+	f.Add(int64(2), uint32(120))
+
+	f.Fuzz(func(t *testing.T, seed int64, ts uint32) {
+		t.Parallel()
+		rnd := rand.New(rand.NewSource(seed))
+
+		load := `load 30s
+			http_requests_total{pod="nginx-1", route="/", zone="eu-1"} 1+1x40
+			http_requests_total{pod="nginx-2", route="/api", zone="eu-2"} 2+2x40
+			http_requests_total{pod="api-1", route="/", zone="us-1"} 3+3x40`
+
+		opts := engine.Opts{
+			Timeout:    1 * time.Hour,
+			MaxSamples: 1e10,
+		}
+		qOpts := promql.NewPrometheusQueryOpts(true, 0, nil)
+
+		storage := teststorage.LoadedStorage(t, load)
+		defer storage.Close()
+
+		queryTime := time.Unix(int64(ts), 0)
+		newEngineOpts := opts
+		newEngineOpts.LogicalOptimizers = logicalplan.AllOptimizers
+		newEngine := engine.New(newEngineOpts)
+		oldEngine := promql.NewEngine(prometheusEngineOpts(opts))
+
+		seriesSet, err := getSeries(context.Background(), storage, "http_requests_total")
+		require.NoError(t, err)
+		ps := promqlsmith.New(rnd, seriesSet,
+			promqlsmith.WithEnableOffset(true),
+			promqlsmith.WithEnableAtModifier(true),
+			promqlsmith.WithAtModifierMaxTimestamp(180*1000),
+			promqlsmith.WithEnabledAggrs([]parser.ItemType{parser.SUM, parser.MIN, parser.MAX, parser.AVG, parser.GROUP, parser.COUNT}),
+		)
+
+		run := func(query string) (*promql.Result, *promql.Result, bool) {
+			q1, err := newEngine.NewInstantQuery(context.Background(), storage, qOpts, query, queryTime)
+			if engine.IsUnimplemented(err) || errors.As(err, &parser.ParseErrors{}) {
+				return nil, nil, false
+			}
+			testutil.Ok(t, err)
+			defer q1.Close()
+			q2, err := oldEngine.NewInstantQuery(context.Background(), storage, qOpts, query, queryTime)
+			testutil.Ok(t, err)
+			defer q2.Close()
+			return q1.Exec(context.Background()), q2.Exec(context.Background()), true
+		}
+
+		cases := make([]*testCase, 0, testRuns)
+		for len(cases) < testRuns {
+			expr := ps.WalkInstantQuery()
+			if expr.Type() != parser.ValueTypeVector || !validateExpr(expr, testTypeFloat) {
+				continue
+			}
+			base := expr.Pretty(0)
+			newRes, oldRes, ok := run(base)
+			if !ok || newRes.Err != nil || oldRes.Err != nil || !cmp.Equal(oldRes, newRes, comparer) {
+				continue
+			}
+
+			query := relabelChain(rnd, base)
+			newRes, oldRes, ok = run(query)
+			if !ok {
+				continue
+			}
+			cases = append(cases, &testCase{
+				query:  query,
+				newRes: newRes,
+				oldRes: oldRes,
+				loads:  []string{load},
+				start:  queryTime,
+				end:    queryTime,
+			})
+		}
+		validateTestCases(t, cases)
+	})
+}
+
+func relabelChain(rnd *rand.Rand, base string) string {
+	pick := func(values ...string) string { return values[rnd.Intn(len(values))] }
+	dsts := []string{"a", "b", "c", "pod", "zone"}
+	srcs := append([]string{"route"}, dsts...)
+
+	query := base
+	for range 1 + rnd.Intn(5) {
+		if rnd.Intn(3) == 0 {
+			labels := []string{fmt.Sprintf("%q", pick(srcs...))}
+			if rnd.Intn(2) == 0 {
+				labels = append(labels, fmt.Sprintf("%q", pick(srcs...)))
+			}
+			query = fmt.Sprintf("label_join(%s, %q, %q, %s)", query, pick(dsts...), pick("-", ""), strings.Join(labels, ", "))
+			continue
+		}
+		query = fmt.Sprintf("label_replace(%s, %q, %q, %q, %q)",
+			query,
+			pick(dsts...),
+			pick("$1", "", "x-$1", "$2$1"),
+			pick(srcs...),
+			pick("(.*)", "nginx-(.*)", "nomatch", "(.)(.*)", "(eu)-(.*)"),
+		)
+	}
+	return query
+}
+
 func getSeries(ctx context.Context, q storage.Queryable, query string) ([]labels.Labels, error) {
 	querier, err := q.Querier(0, time.Now().Unix())
 	if err != nil {

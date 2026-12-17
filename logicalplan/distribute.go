@@ -692,6 +692,13 @@ func preservesPartitionLabels(expr Node, partitionLabels map[string]struct{}) bo
 			}
 		}
 		return true
+	case *RelabelChain:
+		for _, rule := range e.Rules {
+			if _, ok := partitionLabels[rule.Dst()]; ok {
+				return false
+			}
+		}
+		return preservesPartitionLabels(e.Expr, partitionLabels)
 	case *Unary:
 		return preservesPartitionLabels(e.Expr, partitionLabels)
 	case *Parens:
@@ -759,6 +766,13 @@ func (m DistributedExecutionOptimizer) isDistributiveOperation(expr *Node, engin
 		// it is not distributive.
 		if e.Func.Name == "scalar" {
 			return false
+		}
+	case *RelabelChain:
+		for _, rule := range e.Rules {
+			if _, ok := engineLabels[rule.Dst()]; ok {
+				warns.Add(RewrittenExternalLabelWarning)
+				return false
+			}
 		}
 	}
 

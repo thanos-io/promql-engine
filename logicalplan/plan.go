@@ -18,7 +18,7 @@ import (
 
 var (
 	NoOptimizers  = []Optimizer{}
-	AllOptimizers = append(DefaultOptimizers, PropagateMatchersOptimizer{})
+	AllOptimizers = append(DefaultOptimizers, PropagateMatchersOptimizer{}, RelabelChainOptimizer{})
 )
 
 var DefaultOptimizers = []Optimizer{
@@ -153,6 +153,8 @@ func extractFuncFromPath(p []*Node) string {
 		return n.Op.String()
 	case *FunctionCall:
 		return n.Func.Name
+	case *RelabelChain:
+		return n.Rules[0].Func
 	case *Binary:
 		// If we hit a binary expression we terminate since we only care about functions
 		// or aggregations over a single metric.
@@ -464,7 +466,7 @@ func insertDuplicateLabelChecks(expr Node) Node {
 		switch t := (*node).(type) {
 		case *CheckDuplicateLabels:
 			return
-		case *Aggregation, *Unary, *Binary, *FunctionCall:
+		case *Aggregation, *Unary, *Binary, *FunctionCall, *RelabelChain:
 			*node = &CheckDuplicateLabels{Expr: t}
 		case *VectorSelector:
 			if t.SelectTimestamp {

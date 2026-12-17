@@ -98,6 +98,8 @@ func newOperator(ctx context.Context, expr logicalplan.Node, storage storage.Sca
 		return newRemoteExecution(ctx, e, opts, hints)
 	case *logicalplan.CheckDuplicateLabels:
 		return newDuplicateLabelCheck(ctx, e, storage, opts, hints)
+	case *logicalplan.RelabelChain:
+		return newRelabelChain(ctx, e, storage, opts, hints)
 	case logicalplan.Noop:
 		return noop.NewOperator(opts), nil
 	case logicalplan.UserDefinedExpr:
@@ -121,6 +123,18 @@ func newVectorSelector(ctx context.Context, e *logicalplan.VectorSelector, scann
 		return nil, err
 	}
 	return model.WithID(op, logicalplan.NodeFingerprint(e)), nil
+}
+
+func newRelabelChain(ctx context.Context, e *logicalplan.RelabelChain, scanners storage.Scanners, opts *query.Options, hints promstorage.SelectHints) (model.VectorOperator, error) {
+	hints.Func = e.Rules[0].Func
+	hints.Grouping = nil
+	hints.By = false
+
+	next, err := newOperator(ctx, e.Expr, scanners, opts, hints)
+	if err != nil {
+		return nil, err
+	}
+	return function.NewRelabelOperator(next, e.Rules, opts), nil
 }
 
 func newCall(ctx context.Context, e *logicalplan.FunctionCall, scanners storage.Scanners, opts *query.Options, hints promstorage.SelectHints) (model.VectorOperator, error) {
