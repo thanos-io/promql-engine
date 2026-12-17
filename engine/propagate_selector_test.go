@@ -18,6 +18,7 @@ import (
 	"github.com/efficientgo/core/testutil"
 	"github.com/google/go-cmp/cmp"
 	"github.com/prometheus/prometheus/model/labels"
+	"github.com/prometheus/prometheus/promql"
 	"github.com/prometheus/prometheus/promql/parser"
 )
 
@@ -147,7 +148,7 @@ func replaceMetricNameIfEqual(node parser.Expr, metricNameMapping map[string]str
 		if !ok {
 			return nil
 		}
-		RHS, ok := binOp.LHS.(*parser.VectorSelector)
+		RHS, ok := binOp.RHS.(*parser.VectorSelector)
 		if !ok {
 			return nil
 		}
@@ -176,4 +177,68 @@ func extractMetricName(matchers []*labels.Matcher) string {
 		}
 	}
 	return ""
+}
+
+// TestPropagateMatchersAgainstPrometheus checks that propagating matchers
+// between the sides of a binary operation keeps the results of Prometheus.
+func TestPropagateMatchersAgainstPrometheus(t *testing.T) {
+	t.Parallel()
+	load := `load 30s
+		a 1
+		b 2
+		c{x="a+b"} 1
+		d{x="a+b"} 2
+		c{x="aab"} 3
+		d{x="aab"} 4
+		e{id="1"} 2
+		e{id="2"} 3
+		f{__type__="gauge",__unit__="a+b"} 1`
+	storage := teststorage.LoadedStorage(t, load)
+	defer storage.Close()
+
+	opts := engine.Opts{Timeout: time.Hour, MaxSamples: 1e10}
+	optimizedOpts := opts
+	optimizedOpts.LogicalOptimizers = logicalplan.AllOptimizers
+	for _, query := range []string{
+		// Matchers of the empty value and of all non-empty values.
+		`a{x=""} + b{x="prod"}`,
+		`a{x=""} + b{x!~".*"}`,
+		`a{x!=""} + b{x!="prod"}`,
+		`a{x=~".+"} + b{x=~".*"}`,
+		`a{x=~""} and b{x=~".+"}`,
+		`a{x!~".+"} + b{x="prod"}`,
+		`a{x!~""} + b{x!~"prod"}`,
+		`a{x=""} + on(x) e{x="prod"}`,
+		// Values with regexp characters.
+		`c{x!="a+b"} + d{x!="z"}`,
+		`a{x!="["} + b{x!="z"}`,
+		`a{x!="\xff"} + b{x!="v|z"}`,
+		// Several matchers on a label.
+		`a{x="prod",x!=".*"} + b{x!="dev"}`,
+		`{__name__="absent",__name__=~"(?i)a",x!=".*"} + b{x!="other"}`,
+		// timestamp() drops the type and unit labels before the join.
+		`timestamp(f{__unit__!="x"}) + b{__unit__!="a+b"}`,
+		`timestamp(f{__type__!=""}) + b{__type__=~".*"}`,
+		`timestamp(f{__type__="gauge"}) + b`,
+		`b + timestamp(f{__type__="gauge"})`,
+		`timestamp(f{__type__="gauge"}) and b`,
+		`timestamp(f{__type__="gauge"}) + on(__type__) b`,
+		`b{__type__=""} + timestamp(f)`,
+		`timestamp(f{__type__="gauge"}) + timestamp(b)`,
+	} {
+		t.Run(query, func(t *testing.T) {
+			ctx := context.Background()
+			oldQ, err := promql.NewEngine(prometheusEngineOpts(opts)).NewInstantQuery(ctx, storage, nil, query, time.Unix(0, 0))
+			testutil.Ok(t, err)
+			defer oldQ.Close()
+
+			newQ, err := engine.New(optimizedOpts).NewInstantQuery(ctx, storage, nil, query, time.Unix(0, 0))
+			testutil.Ok(t, err)
+			defer newQ.Close()
+			oldResult, newResult := oldQ.Exec(ctx), newQ.Exec(ctx)
+			testutil.Ok(t, oldResult.Err)
+			testutil.Ok(t, newResult.Err)
+			testutil.WithGoCmp(comparer).Equals(t, oldResult, newResult)
+		})
+	}
 }

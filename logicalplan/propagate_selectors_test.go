@@ -28,18 +28,18 @@ func TestMergeMatcher(t *testing.T) {
 			shouldStop:      false,
 		},
 		{
-			name:            "existing matcher matches empty value",
+			name:            "existing matcher matches only the empty value, which the other does not match",
 			existingMatcher: labels.MustNewMatcher(labels.MatchEqual, "label", ""),
 			newMatcher:      labels.MustNewMatcher(labels.MatchEqual, "label", "value"),
-			expected:        labels.MustNewMatcher(labels.MatchEqual, "label", ""),
-			shouldStop:      false,
+			expected:        nil,
+			shouldStop:      true,
 		},
 		{
-			name:            "new matcher matches empty value",
+			name:            "new matcher matches only the empty value, which the other does not match",
 			existingMatcher: labels.MustNewMatcher(labels.MatchEqual, "label", "value"),
 			newMatcher:      labels.MustNewMatcher(labels.MatchEqual, "label", ""),
-			expected:        labels.MustNewMatcher(labels.MatchEqual, "label", ""),
-			shouldStop:      false,
+			expected:        nil,
+			shouldStop:      true,
 		},
 		{
 			name:            "existing matcher matches nothing",
@@ -88,6 +88,13 @@ func TestMergeMatcher(t *testing.T) {
 			existingMatcher: labels.MustNewMatcher(labels.MatchNotEqual, "label", "value1"),
 			newMatcher:      labels.MustNewMatcher(labels.MatchNotEqual, "label", "value2"),
 			expected:        labels.MustNewMatcher(labels.MatchNotRegexp, "label", "value1|value2"),
+			shouldStop:      false,
+		},
+		{
+			name:            "both not equal matchers with regexp characters",
+			existingMatcher: labels.MustNewMatcher(labels.MatchNotEqual, "label", "a+b"),
+			newMatcher:      labels.MustNewMatcher(labels.MatchNotEqual, "label", "["),
+			expected:        labels.MustNewMatcher(labels.MatchNotRegexp, "label", `a\+b|\[`),
 			shouldStop:      false,
 		},
 		{
@@ -161,6 +168,34 @@ func TestMergeMatcher(t *testing.T) {
 			shouldStop:      true,
 		},
 		{
+			name:            "matcher of only the empty value with one that matches it",
+			existingMatcher: labels.MustNewMatcher(labels.MatchEqual, "label", ""),
+			newMatcher:      labels.MustNewMatcher(labels.MatchNotEqual, "label", "value"),
+			expected:        labels.MustNewMatcher(labels.MatchEqual, "label", ""),
+			shouldStop:      false,
+		},
+		{
+			name:            "matcher of only the empty value with one that does not match it",
+			existingMatcher: labels.MustNewMatcher(labels.MatchNotRegexp, "label", ".+"),
+			newMatcher:      labels.MustNewMatcher(labels.MatchRegexp, "label", "v.*"),
+			expected:        nil,
+			shouldStop:      true,
+		},
+		{
+			name:            "matcher of all non-empty values with one that matches the empty value",
+			existingMatcher: labels.MustNewMatcher(labels.MatchNotEqual, "label", ""),
+			newMatcher:      labels.MustNewMatcher(labels.MatchNotEqual, "label", "value"),
+			expected:        nil,
+			shouldStop:      true,
+		},
+		{
+			name:            "matcher of all non-empty values with one that matches everything",
+			existingMatcher: labels.MustNewMatcher(labels.MatchRegexp, "label", ".+"),
+			newMatcher:      labels.MustNewMatcher(labels.MatchRegexp, "label", ".*"),
+			expected:        labels.MustNewMatcher(labels.MatchRegexp, "label", ".+"),
+			shouldStop:      false,
+		},
+		{
 			name:            "incompatible matchers",
 			existingMatcher: labels.MustNewMatcher(labels.MatchEqual, "label", "value1"),
 			newMatcher:      labels.MustNewMatcher(labels.MatchEqual, "label", "value2"),
@@ -179,6 +214,37 @@ func TestMergeMatcher(t *testing.T) {
 				testutil.Assert(t, matcherEqual(tc.expected, result))
 			}
 		})
+	}
+}
+
+// TestMergeMatcherIntersects checks that every merged matcher matches exactly
+// the values both of its matchers match.
+func TestMergeMatcherIntersects(t *testing.T) {
+	var matchers []*labels.Matcher
+	for _, v := range []string{"", "a", "b", "a+b", "[", "v|z", ".*", ".+"} {
+		for _, typ := range []labels.MatchType{labels.MatchEqual, labels.MatchNotEqual, labels.MatchRegexp, labels.MatchNotRegexp} {
+			if m, err := labels.NewMatcher(typ, "label", v); err == nil {
+				matchers = append(matchers, m)
+			}
+		}
+	}
+	for _, v := range []string{"a|b", "(?i)A", "a.*", "a?"} {
+		matchers = append(matchers,
+			labels.MustNewMatcher(labels.MatchRegexp, "label", v),
+			labels.MustNewMatcher(labels.MatchNotRegexp, "label", v),
+		)
+	}
+	values := []string{"", "a", "b", "A", "a+b", "aab", "[", "v|z", "v", "z", ".*", ".+", "ab", "a\nb"}
+	for _, l := range matchers {
+		for _, r := range matchers {
+			merged, stop := mergeMatcher(l, r)
+			if stop {
+				continue
+			}
+			for _, v := range values {
+				testutil.Equals(t, l.Matches(v) && r.Matches(v), merged.Matches(v), "%s and %s on %q", l, r, v)
+			}
+		}
 	}
 }
 
