@@ -79,6 +79,11 @@ func (u *stepInvariantOperator) Series(ctx context.Context) ([]labels.Labels, er
 	return u.series, nil
 }
 
+func (u *stepInvariantOperator) ReleaseSeries() {
+	u.series = nil
+	model.ReleaseSeries(u.next)
+}
+
 func (u *stepInvariantOperator) Next(ctx context.Context, buf []model.StepVector) (int, error) {
 	select {
 	case <-ctx.Done():

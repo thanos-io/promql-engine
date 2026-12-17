@@ -297,6 +297,10 @@ func (o *subqueryOperator) Series(ctx context.Context) ([]labels.Labels, error) 
 	return o.series, nil
 }
 
+func (o *subqueryOperator) ReleaseSeries() {
+	o.series = nil
+}
+
 func (o *subqueryOperator) initSeries(ctx context.Context) error {
 	var err error
 	o.onceSeries.Do(func() {
@@ -327,20 +331,21 @@ func (o *subqueryOperator) initSeries(ctx context.Context) error {
 			}
 			o.series[i] = lbls
 		}
+		model.ReleaseSeries(o.next)
 
 	})
 	return err
 }
 
 func (o *subqueryOperator) shouldCheckSampleLimit(checkSampleLimitCounter int) bool {
-	if len(o.series) == 0 {
+	if len(o.buffers) == 0 {
 		return checkSampleLimitCounter >= 1
 	}
 
 	limit := o.opts.SampleTracker.Limit()
 	targetSamplesPerCheck := int(float64(limit) * sampleLimitCheckPercentage)
 
-	maxSamplesPerCall := len(o.series) * o.stepsBatch
+	maxSamplesPerCall := len(o.buffers) * o.stepsBatch
 	if maxSamplesPerCall == 0 {
 		return checkSampleLimitCounter >= 1
 	}

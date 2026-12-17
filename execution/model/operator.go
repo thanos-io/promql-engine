@@ -54,3 +54,15 @@ type VectorOperator interface {
 
 	fmt.Stringer
 }
+
+// SeriesReleaser drops its series list once its single consumer has read it.
+type SeriesReleaser interface {
+	ReleaseSeries()
+}
+
+// ReleaseSeries releases op's series list if op implements SeriesReleaser.
+func ReleaseSeries(op VectorOperator) {
+	if r, ok := op.(SeriesReleaser); ok {
+		r.ReleaseSeries()
+	}
+}

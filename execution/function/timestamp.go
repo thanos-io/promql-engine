@@ -40,6 +40,10 @@ func (o *timestampOperator) Series(ctx context.Context) ([]labels.Labels, error)
 	return o.series, nil
 }
 
+func (o *timestampOperator) ReleaseSeries() {
+	o.series = nil
+}
+
 func (o *timestampOperator) String() string {
 	return "[timestamp]"
 }
@@ -58,6 +62,7 @@ func (o *timestampOperator) loadSeries(ctx context.Context) error {
 			lbls := s.DropReserved(schema.IsMetadataLabel)
 			o.series[i] = lbls
 		}
+		model.ReleaseSeries(o.next)
 	})
 
 	return err

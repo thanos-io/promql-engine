@@ -98,6 +98,11 @@ func (d *duplicateLabelCheckOperator) Series(ctx context.Context) ([]labels.Labe
 	return d.series, nil
 }
 
+func (d *duplicateLabelCheckOperator) ReleaseSeries() {
+	d.series = nil
+	model.ReleaseSeries(d.next)
+}
+
 func (d *duplicateLabelCheckOperator) Explain() (next []model.VectorOperator) {
 	return []model.VectorOperator{d.next}
 }

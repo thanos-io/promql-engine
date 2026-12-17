@@ -38,6 +38,8 @@ func (o *identifiedOperator) Next(ctx context.Context, buf []StepVector) (int, e
 	return o.VectorOperator.Next(o.enriched(ctx), buf)
 }
 
+func (o *identifiedOperator) ReleaseSeries() { ReleaseSeries(o.VectorOperator) }
+
 func (o *identifiedOperator) Unwrap() VectorOperator { return o.VectorOperator }
 
 type Unwrapper interface {

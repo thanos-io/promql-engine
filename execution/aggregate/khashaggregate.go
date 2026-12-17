@@ -180,6 +180,15 @@ func (a *kAggregate) Series(ctx context.Context) ([]labels.Labels, error) {
 	return a.series, nil
 }
 
+// ReleaseSeries is a no-op for limit_ratio, whose Next hashes series labels.
+func (a *kAggregate) ReleaseSeries() {
+	if a.aggregation == parser.LIMIT_RATIO {
+		return
+	}
+	a.series = nil
+	model.ReleaseSeries(a.next)
+}
+
 func (a *kAggregate) String() string {
 	if a.by {
 		return fmt.Sprintf("[kaggregate] %v by (%v)", a.aggregation.String(), a.labels)
