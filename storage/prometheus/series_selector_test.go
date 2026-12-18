@@ -5,9 +5,9 @@ package prometheus
 
 import (
 	"context"
-	"errors"
 	"testing"
 
+	"github.com/efficientgo/core/errors"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/storage"
 	"github.com/prometheus/prometheus/util/annotations"

@@ -2556,7 +2556,10 @@ or
 			    device_status{instance="b", device="0"} 1.5+1x40
 			    alarm_mask{instance="a"} 64x40
 			    alarm_mask{instance="b"} -4x40`,
-			query: `(device_status bitand on(instance) group_left alarm_mask) + (device_status bitor 3) - (device_status bitxor 7)`,
+			query: `
+  (device_status bitand on (instance) group_left () alarm_mask) + (device_status bitor 3)
+-
+  (device_status bitxor 7)`,
 		},
 		{
 			name: "matcher propagation ignores type and unit labels",
@@ -2570,7 +2573,7 @@ or
 			load: `load 30s
 			    a{__type__="gauge", p="x"} 2x40
 			    b{__type__="counter", p="x"} 3x40`,
-			query: `a{__type__="gauge", p!="x", p="x"} + b{__type__="counter"}`,
+			query: `a{__type__="gauge",p!="x",p="x"} + b{__type__="counter"}`,
 		},
 		{
 			name: "matcher propagation keeps duplicate match groups of the other side",
@@ -2579,7 +2582,7 @@ or
 			    b{__type__="counter", p="1"} 3x40
 			    b{__type__="counter", __unit__="bytes", p="2"} 3x40
 			    b{__type__="counter", __unit__="seconds", p="2"} 3x40`,
-			query: `a{__type__="gauge", p="1"} + b{__type__="counter"}`,
+			query: `a{__type__="gauge",p="1"} + b{__type__="counter"}`,
 		},
 		{
 			name: "matcher propagation keeps type with on",
@@ -2587,26 +2590,29 @@ or
 			    a{__type__="counter", p="1"} 5+1x40
 			    b{__type__="counter", p="1"} 3+1x40
 			    b{__type__="gauge", p="2"} 3+1x40`,
-			query: `a{__type__="counter"} / on(__type__) b`,
+			query: `a{__type__="counter"} / on (__type__) b`,
 		},
 		{
 			name: "absent drops type and unit labels",
 			load: `load 30s
 			    m{job="x"} 1x40`,
-			query: `absent(missing{__type__="counter", __unit__="bytes", job="api"})`,
+			query: `absent(missing{__type__="counter",__unit__="bytes",job="api"})`,
 		},
 		{
 			name: "absent_over_time drops type and unit labels",
 			load: `load 30s
 			    m{job="x"} 1x40`,
-			query: `absent_over_time(missing{__type__="counter", __unit__="bytes", job="api"}[1m])`,
+			query: `absent_over_time(missing{__type__="counter",__unit__="bytes",job="api"}[1m])`,
 		},
 		{
 			name: "bitwise constants in function arguments",
 			load: `load 30s
 			    m{p="1"} 1+1x40
 			    m{p="2"} 3+2x40`,
-			query: `quantile_over_time((3 bitxor 2) / 2, m[2m]) + predict_linear(m[2m], 2 bitor 1) + quantile_over_time(5 bitand 1, m[2m])`,
+			query: `
+  quantile_over_time((3 bitxor 2) / 2, m[2m]) + predict_linear(m[2m], 2 bitor 1)
++
+  quantile_over_time(5 bitand 1, m[2m])`,
 		},
 		{
 			name: "atan2 constant in function arguments",
@@ -2620,7 +2626,7 @@ or
 			    u{__type__="counter", p="1"} 1x40
 			    u{__type__="gauge", p="1"} 1x40
 			    b{p="1"} 3x40`,
-			query: `u bitand ignoring() group_left b`,
+			query: `u bitand ignoring () group_left () b`,
 		},
 		{
 			name: "grouped matches skip incompatible histogram pairs before the uniqueness check",
@@ -2628,7 +2634,10 @@ or
 			    u{__type__="gauge", p="1"} 2x40
 			    u{__type__="histogram", p="1"} {{schema:0 count:1 sum:2 buckets:[1]}}x40
 			    b{p="1"} 3x40`,
-			query: `(u + ignoring() group_left b) + (b - ignoring() group_right u) + (u == bool ignoring() group_left b)`,
+			query: `
+  (u + ignoring () group_left () b) + (b - ignoring () group_right () u)
++
+  (u == bool ignoring () group_left () b)`,
 		},
 		{
 			name: "one-to-one matches skip incompatible histogram pairs before the uniqueness check",
@@ -2646,7 +2655,7 @@ or
 			    r{__type__="counter", q="x"} 3 stale
 			    r{__type__="gauge", q="a"} 4 stale
 			    r{__type__="gauge", q="x"} _ {{schema:0 count:1 sum:2 buckets:[1]}}`,
-			query: `a + on(__type__) group_left(q) r`,
+			query: `a + on (__type__) group_left (q) r`,
 		},
 		{
 			name: "group_left keeps unique matches",
@@ -2654,7 +2663,7 @@ or
 			    u{__type__="counter", p="1", q="a"} 1x40
 			    u{__type__="gauge", p="1", q="b"} 1x40
 			    b{p="1"} 3x40`,
-			query: `u + on(p) group_left b`,
+			query: `u + on (p) group_left () b`,
 		},
 		{
 			name: "count_values without drops a metadata value label",
@@ -2662,21 +2671,21 @@ or
 			    m{p="1"} 5x40
 			    m{p="2"} 10x40
 			    m{p="3"} 15x40`,
-			query: `count_values without(p) ("__type__", m)`,
+			query: `count_values without (p) ("__type__", m)`,
 		},
 		{
 			name: "count_values without drops a listed value label",
 			load: `load 30s
 			    m{p="1", q="a"} 5x40
 			    m{p="2", q="a"} 10x40`,
-			query: `count_values without(p) ("p", m)`,
+			query: `count_values without (p) ("p", m)`,
 		},
 		{
 			name: "ignoring matching drops type and unit labels",
 			load: `load 30s
 			    http_requests_total{__type__="counter", __unit__="requests", pod="nginx-1", env="prod"} 1+1x40
 			    http_requests_capacity{__type__="gauge", pod="nginx-1", env="dev"} 100+1x40`,
-			query: `http_requests_total / ignoring(env) http_requests_capacity`,
+			query: `http_requests_total / ignoring (env) http_requests_capacity`,
 		},
 		{
 			name: "default matching ignores type and unit labels",
@@ -2985,21 +2994,21 @@ func TestVectorMatching(t *testing.T) {
 			    a{p="1"} 2 2
 			    b{q="x"} {{schema:0 sum:4 count:2 buckets:[2]}} stale
 			    b{q="y"} _ 3`,
-			query: `a * on() group_left(q) b`,
+			query: `a * on () group_left (q) b`,
 		},
 		{
 			name: "group_right with a float and a histogram",
 			load: `load 30s
 			    a 2
 			    h {{schema:0 sum:4 count:2 buckets:[2]}}`,
-			query: `(a * on() group_right h) or (h / on() group_right a)`,
+			query: `(a * on () group_right () h) or (h / on () group_right () a)`,
 		},
 		{
 			name: "group_right with histograms",
 			load: `load 30s
 			    h {{schema:0 sum:4 count:2 buckets:[2]}}
 			    g {{schema:0 sum:2 count:1 buckets:[1]}}`,
-			query: `h - on() group_right g`,
+			query: `h - on () group_right () g`,
 		},
 		{
 			name: "group_right skips incompatible pairs before the uniqueness check",
@@ -3007,7 +3016,7 @@ func TestVectorMatching(t *testing.T) {
 			    a 2
 			    b{__type__="gauge"} 3
 			    b{__type__="histogram"} {{schema:0 sum:4 count:2 buckets:[2]}}`,
-			query: `a / on() group_right b`,
+			query: `a / on () group_right () b`,
 		},
 		{
 			name: "group_left match groups that give the same labels",
@@ -3016,7 +3025,7 @@ func TestVectorMatching(t *testing.T) {
 			    a{__type__="gauge"} 2
 			    b{__type__="counter"} 3
 			    b{__type__="gauge"} 4`,
-			query: `a + on(__type__) group_left b`,
+			query: `a + on (__type__) group_left () b`,
 		},
 		{
 			name: "aggregated match groups that give the same labels",
@@ -3025,7 +3034,7 @@ func TestVectorMatching(t *testing.T) {
 			    a{__type__="gauge"} 2
 			    b{__type__="counter"} 3
 			    b{__type__="gauge"} 4`,
-			query: `sum(a + on(__type__) group_left b)`,
+			query: `sum(a + on (__type__) group_left () b)`,
 		},
 		{
 			name: "one-to-one match groups that give the same labels",
@@ -3034,7 +3043,7 @@ func TestVectorMatching(t *testing.T) {
 			    a{__type__="gauge"} 2
 			    b{__type__="counter"} 3
 			    b{__type__="gauge"} 4`,
-			query: `a + on(__type__) b`,
+			query: `a + on (__type__) b`,
 		},
 		{
 			name: "match groups that give the same labels at different steps",
@@ -3043,7 +3052,7 @@ func TestVectorMatching(t *testing.T) {
 			    a{__type__="gauge"} _ _ _ _ _ _ _ _ _ _ _ _ 2
 			    b{__type__="counter"} 3x12
 			    b{__type__="gauge"} 4x12`,
-			query: `a + on(__type__) group_left b`,
+			query: `a + on (__type__) group_left () b`,
 		},
 		{
 			name: "match groups that give the same labels, filtered by a comparison",
@@ -3052,7 +3061,7 @@ func TestVectorMatching(t *testing.T) {
 			    a{__type__="gauge"} 5
 			    b{__type__="counter"} 3
 			    b{__type__="gauge"} 4`,
-			query: `a > on(__type__) group_left b`,
+			query: `a > on (__type__) group_left () b`,
 		},
 		{
 			name: "match groups that give the same labels, with bool",
@@ -3061,7 +3070,7 @@ func TestVectorMatching(t *testing.T) {
 			    a{__type__="gauge"} 5
 			    b{__type__="counter"} 3
 			    b{__type__="gauge"} 4`,
-			query: `a > bool on(__type__) group_left b`,
+			query: `a > bool on (__type__) group_left () b`,
 		},
 		{
 			name: "a uniqueness error comes before a duplicate of another match group",
@@ -3071,7 +3080,7 @@ func TestVectorMatching(t *testing.T) {
 			    z{__type__="counter", __unit__="seconds"} 1
 			    r{__type__="counter"} 2
 			    r{__type__="gauge"} 3`,
-			query: `{__name__=~"x|y|z"} + on(__type__) group_left r`,
+			query: `{__name__=~"x|y|z"} + on (__type__) group_left () r`,
 		},
 		{
 			name: "group_left with included labels that repeat result labels",
@@ -3081,7 +3090,7 @@ func TestVectorMatching(t *testing.T) {
 			    r{__type__="counter", q="x"} 3 stale
 			    r{__type__="gauge", q="a"} 4 stale
 			    r{__type__="gauge", q="x"} _ 5`,
-			query: `a + on(__type__) group_left(q) r`,
+			query: `a + on (__type__) group_left (q) r`,
 		},
 		{
 			name: "group_left with included labels that overwrite the high card side",
@@ -3090,7 +3099,7 @@ func TestVectorMatching(t *testing.T) {
 			    a{q="2"} _ 2
 			    b{q="x"} 3 3
 			    b{q="y"} 4 4`,
-			query: `a + on() group_left(q) b`,
+			query: `a + on () group_left (q) b`,
 		},
 		{
 			name: "group_left with included labels that overwrite the high card side at the same step",
@@ -3098,7 +3107,7 @@ func TestVectorMatching(t *testing.T) {
 			    a{q="1"} 1
 			    a{q="2"} 2
 			    b{q="x"} 3`,
-			query: `a + on() group_left(q) b`,
+			query: `a + on () group_left (q) b`,
 		},
 		{
 			name:  "an empty side at timestamp -1ms",
@@ -3109,7 +3118,7 @@ func TestVectorMatching(t *testing.T) {
 		{
 			name:  "one-to-one at timestamp -1ms",
 			load:  `load 30s`,
-			query: `(vector(1) + vector(2)) or (vector(1) + on() group_left vector(3))`,
+			query: `(vector(1) + vector(2)) or (vector(1) + on () group_left () vector(3))`,
 			start: time.UnixMilli(-1),
 		},
 	}

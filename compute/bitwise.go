@@ -4,9 +4,9 @@
 package compute
 
 import (
-	"fmt"
 	"math"
 
+	"github.com/efficientgo/core/errors"
 	"github.com/prometheus/prometheus/promql/parser"
 )
 
@@ -28,5 +28,5 @@ func BitwiseBinOp(op parser.ItemType, lhs, rhs float64) float64 {
 	case parser.BITXOR:
 		return float64(l ^ r)
 	}
-	panic(fmt.Errorf("operator %q is not a bitwise operator", op))
+	panic(errors.Newf("operator %q is not a bitwise operator", op))
 }
