@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/thanos-io/promql-engine/compute"
 	"github.com/thanos-io/promql-engine/warnings"
 
+	prommodel "github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/histogram"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/promql/parser"
@@ -41,7 +43,14 @@ func newManyToManyMatchError(matching *parser.VectorMatching, original, duplicat
 }
 
 func (e *errManyToManyMatch) Error() string {
-	group := e.original.MatchLabels(e.matching.On, e.matching.MatchingLabels...)
+	names := e.matching.MatchingLabels
+	if !e.matching.On {
+		// Like Prometheus, the group shows neither the metric name nor the
+		// __type__ and __unit__ metadata labels, which never take part in
+		// default or ignoring() matching.
+		names = append([]string{prommodel.MetricNameLabel, prommodel.MetricTypeLabel, prommodel.MetricUnitLabel}, names...)
+	}
+	group := e.original.MatchLabels(e.matching.On, names...)
 	// The choice of which series is reported as "original" vs "duplicate" is
 	// driven by upstream StepVector / map iteration order and is therefore
 	// non-deterministic across runs. Sort the rendered label-set strings so
@@ -58,7 +67,7 @@ func (e *errManyToManyMatch) Error() string {
 
 func shouldDropMetricName(op parser.ItemType, returnBool bool) bool {
 	switch op {
-	case parser.ADD, parser.SUB, parser.MUL, parser.DIV, parser.MOD, parser.POW, parser.ATAN2:
+	case parser.ADD, parser.SUB, parser.MUL, parser.DIV, parser.MOD, parser.POW, parser.ATAN2, parser.BITAND, parser.BITOR, parser.BITXOR:
 		return true
 	default:
 		return op.IsComparisonOperator() && returnBool
@@ -98,6 +107,8 @@ func binOp(op parser.ItemType, lhs, rhs float64, hlhs, hrhs *histogram.FloatHist
 				return lhs, nil, lhs <= rhs, 0, nil
 			case parser.ATAN2:
 				return math.Atan2(lhs, rhs), nil, true, 0, nil
+			case parser.BITAND, parser.BITOR, parser.BITXOR:
+				return compute.BitwiseBinOp(op, lhs, rhs), nil, true, 0, nil
 			case parser.TRIM_LOWER, parser.TRIM_UPPER:
 				return 0, nil, false, warnings.WarnIncompatibleTypesInBinOp, nil
 			}
@@ -107,7 +118,7 @@ func binOp(op parser.ItemType, lhs, rhs float64, hlhs, hrhs *histogram.FloatHist
 			switch op {
 			case parser.MUL:
 				return 0, hrhs.Copy().Mul(lhs).Compact(0), true, 0, nil
-			case parser.ADD, parser.SUB, parser.DIV, parser.POW, parser.MOD, parser.EQLC, parser.NEQ, parser.GTR, parser.LSS, parser.GTE, parser.LTE, parser.ATAN2, parser.TRIM_LOWER, parser.TRIM_UPPER:
+			case parser.ADD, parser.SUB, parser.DIV, parser.POW, parser.MOD, parser.EQLC, parser.NEQ, parser.GTR, parser.LSS, parser.GTE, parser.LTE, parser.ATAN2, parser.BITAND, parser.BITOR, parser.BITXOR, parser.TRIM_LOWER, parser.TRIM_UPPER:
 				return 0, nil, false, warnings.WarnIncompatibleTypesInBinOp, nil
 			}
 		}
@@ -122,7 +133,7 @@ func binOp(op parser.ItemType, lhs, rhs float64, hlhs, hrhs *histogram.FloatHist
 				return 0, hlhs.Copy().TrimBuckets(rhs, true), true, 0, nil
 			case parser.TRIM_LOWER:
 				return 0, hlhs.Copy().TrimBuckets(rhs, false), true, 0, nil
-			case parser.ADD, parser.SUB, parser.POW, parser.MOD, parser.EQLC, parser.NEQ, parser.GTR, parser.LSS, parser.GTE, parser.LTE, parser.ATAN2:
+			case parser.ADD, parser.SUB, parser.POW, parser.MOD, parser.EQLC, parser.NEQ, parser.GTR, parser.LSS, parser.GTE, parser.LTE, parser.ATAN2, parser.BITAND, parser.BITOR, parser.BITXOR:
 				return 0, nil, false, warnings.WarnIncompatibleTypesInBinOp, nil
 			}
 		}
@@ -162,7 +173,7 @@ func binOp(op parser.ItemType, lhs, rhs float64, hlhs, hrhs *histogram.FloatHist
 			case parser.NEQ:
 				// This operation expects that both histograms are compacted.
 				return 0, hlhs, !hlhs.Equals(hrhs), 0, nil
-			case parser.MUL, parser.DIV, parser.POW, parser.MOD, parser.GTR, parser.LSS, parser.GTE, parser.LTE, parser.ATAN2, parser.TRIM_LOWER, parser.TRIM_UPPER:
+			case parser.MUL, parser.DIV, parser.POW, parser.MOD, parser.GTR, parser.LSS, parser.GTE, parser.LTE, parser.ATAN2, parser.BITAND, parser.BITOR, parser.BITXOR, parser.TRIM_LOWER, parser.TRIM_UPPER:
 				return 0, nil, false, warnings.WarnIncompatibleTypesInBinOp, nil
 			}
 		}

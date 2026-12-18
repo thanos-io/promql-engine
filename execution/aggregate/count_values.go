@@ -17,6 +17,7 @@ import (
 	"github.com/efficientgo/core/errors"
 	prommodel "github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
+	"github.com/prometheus/prometheus/schema"
 )
 
 type countValuesOperator struct {
@@ -137,9 +138,30 @@ func (c *countValuesOperator) initSeriesOnce(ctx context.Context) error {
 		}
 	}
 
-	ts := make([]int64, 0)
-	counts := make([]map[int]int, 0)
-	series := make([]labels.Labels, 0)
+	var (
+		ts     = make([]int64, 0)
+		counts = make([]map[int]int, 0)
+		series = make([]labels.Labels, 0)
+		// Selector batching can return the samples of one step over several
+		// step vectors: count them all in the step's counts.
+		stepByTs = make(map[int64]int)
+	)
+	outputID := func(lbls labels.Labels) int {
+		hash := lbls.Hash()
+		outputId, ok := hashToOutputId[hash]
+		if !ok {
+			series = append(series, lbls)
+			outputId = len(series) - 1
+			hashToOutputId[hash] = outputId
+		}
+		return outputId
+	}
+
+	// Like Prometheus, the value label is set before grouping, so without()
+	// drops it if it lists it or if it is a metadata label. Each output
+	// series then counts the samples of its group, whatever their values.
+	_, inGrouping := labelsMap[c.param]
+	dropValueLabel := !c.by && (inGrouping || schema.IsMetadataLabel(c.param))
 
 	b := labels.NewBuilder(labels.EmptyLabels())
 	for {
@@ -158,7 +180,25 @@ func (c *countValuesOperator) initSeriesOnce(ctx context.Context) error {
 		}
 		in := c.tempBuf[:n]
 		for i := range in {
-			ts = append(ts, in[i].T)
+			step, ok := stepByTs[in[i].T]
+			if !ok {
+				step = len(ts)
+				stepByTs[in[i].T] = step
+				ts = append(ts, in[i].T)
+				counts = append(counts, make(map[int]int))
+			}
+			countsPerOutputId := counts[step]
+
+			if dropValueLabel {
+				for _, id := range in[i].SampleIDs {
+					countsPerOutputId[outputID(hashToBucketLabels[inputIdToHashBucket[int(id)]])]++
+				}
+				for _, id := range in[i].HistogramIDs {
+					countsPerOutputId[outputID(hashToBucketLabels[inputIdToHashBucket[int(id)]])]++
+				}
+				continue
+			}
+
 			countPerHashbucket := make(map[uint64]map[string]int, len(inputIdToHashBucket))
 			for j := range in[i].Samples {
 				hash := inputIdToHashBucket[int(in[i].SampleIDs[j])]
@@ -180,23 +220,13 @@ func (c *countValuesOperator) initSeriesOnce(ctx context.Context) error {
 				countPerHashbucket[hash][fStr]++
 			}
 
-			countsPerOutputId := make(map[int]int)
 			for hash, counts := range countPerHashbucket {
 				b.Reset(hashToBucketLabels[hash])
 				for f, count := range counts {
 					// TODO: Probably we should issue a warning if we override a label here
-					lbls := b.Set(c.param, f).Labels()
-					hash := lbls.Hash()
-					outputId, ok := hashToOutputId[hash]
-					if !ok {
-						series = append(series, lbls)
-						outputId = len(series) - 1
-						hashToOutputId[hash] = outputId
-					}
-					countsPerOutputId[outputId] += count
+					countsPerOutputId[outputID(b.Set(c.param, f).Labels())] += count
 				}
 			}
-			counts = append(counts, countsPerOutputId)
 		}
 	}
 

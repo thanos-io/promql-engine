@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/thanos-io/promql-engine/compute"
 	"github.com/thanos-io/promql-engine/execution/parse"
 	"github.com/thanos-io/promql-engine/query"
 
@@ -436,6 +437,10 @@ func reduceConstantExpressions(expr Node) Node {
 				*parent = &NumberLiteral{Val: math.Pow(lnum, rnum)}
 			case parser.MOD:
 				*parent = &NumberLiteral{Val: math.Mod(lnum, rnum)}
+			case parser.ATAN2:
+				*parent = &NumberLiteral{Val: math.Atan2(lnum, rnum)}
+			case parser.BITAND, parser.BITOR, parser.BITXOR:
+				*parent = &NumberLiteral{Val: compute.BitwiseBinOp(tparent.Op, lnum, rnum)}
 			default:
 				return false
 			}

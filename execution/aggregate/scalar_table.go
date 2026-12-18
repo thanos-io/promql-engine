@@ -18,6 +18,7 @@ import (
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/promql/parser"
 	"github.com/prometheus/prometheus/promql/parser/posrange"
+	"github.com/prometheus/prometheus/schema"
 	"github.com/prometheus/prometheus/util/annotations"
 )
 
@@ -163,7 +164,9 @@ func hashMetric(
 
 	if without {
 		metric.Range(func(lbl labels.Label) {
-			if lbl.Name == labels.MetricName {
+			// Like __name__, the __type__ and __unit__ metadata labels are
+			// dropped by "without".
+			if schema.IsMetadataLabel(lbl.Name) {
 				return
 			}
 			if _, ok := groupingSet[lbl.Name]; ok {
@@ -171,8 +174,8 @@ func hashMetric(
 			}
 			builder.Add(lbl.Name, lbl.Value)
 		})
-		key, _ := metric.HashWithoutLabels(buf, grouping...)
-		return key, builder.Labels()
+		lbls := builder.Labels()
+		return lbls.Hash(), lbls
 	}
 
 	if len(grouping) == 0 {

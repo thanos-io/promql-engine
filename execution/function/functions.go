@@ -36,10 +36,11 @@ var instantVectorFuncs = map[string]functionCall{
 	"acosh": simpleFunc(math.Acosh),
 	"atanh": simpleFunc(math.Atanh),
 	"rad": simpleFunc(func(v float64) float64 {
-		return v * math.Pi / 180
+		// Parenthesized to avoid intermediate overflow, as Prometheus #19901.
+		return v * (math.Pi / 180)
 	}),
 	"deg": simpleFunc(func(v float64) float64 {
-		return v * 180 / math.Pi
+		return v * (180 / math.Pi)
 	}),
 	"sgn": simpleFunc(func(v float64) float64 {
 		var sign float64
@@ -223,11 +224,13 @@ func dateTimeNoArgFunc(f func(time.Time) float64) noArgFunctionCall {
 }
 
 func dateFromSampleValue(f float64) time.Time {
-	return time.Unix(int64(f), 0).UTC()
+	// Round down so that a negative fractional timestamp falls on the
+	// previous second, like Prometheus.
+	return time.Unix(int64(math.Floor(f)), 0).UTC()
 }
 
 func dateFromStepTime(t int64) time.Time {
-	return time.Unix(t/1000, 0).UTC()
+	return time.UnixMilli(t).UTC()
 }
 
 func daysInMonth(t time.Time) float64 {

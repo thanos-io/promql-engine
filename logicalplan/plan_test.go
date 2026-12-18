@@ -326,6 +326,31 @@ func TestMatcherPropagation(t *testing.T) {
 			expected: `node_filesystem_files{host="$host",mountpoint="/"} - ignoring (mountpoint) node_filesystem_files_free{host="$host"}`,
 		},
 		{
+			name:     "type matcher stops propagation",
+			expr:     `a{__type__="counter", p="1"} - b`,
+			expected: `a{__type__="counter",p="1"} - b`,
+		},
+		{
+			name:     "unit matcher stops propagation with ignoring",
+			expr:     `a{p="1"} - ignoring(q) b{__unit__="bytes"}`,
+			expected: `a{p="1"} - ignoring (q) b{__unit__="bytes"}`,
+		},
+		{
+			name:     "type matcher in on() is propagated",
+			expr:     `a{__type__="counter", p="1"} - on(__type__) b`,
+			expected: `a{__type__="counter",p="1"} - on (__type__) b{__type__="counter"}`,
+		},
+		{
+			name:     "type matcher not in on() stops propagation",
+			expr:     `a{__type__="counter", p="1"} - on(p) b`,
+			expected: `a{__type__="counter",p="1"} - on (p) b`,
+		},
+		{
+			name:     "repeated label matchers stop propagation",
+			expr:     `a{p!="x", p=~"x|y"} - b`,
+			expected: `a{p!="x",p=~"x|y"} - b`,
+		},
+		{
 			name:     "vector matching on metric name",
 			expr:     `node_filesystem_files{host="$host"} - on(__name__, host) node_filesystem_files_free`,
 			expected: `node_filesystem_files{host="$host"} - on (__name__, host) node_filesystem_files_free`,
