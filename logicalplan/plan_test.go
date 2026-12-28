@@ -385,6 +385,16 @@ func TestMatcherPropagation(t *testing.T) {
 			expr:     `node_filesystem_files{host="$host"} - node_filesystem_files_free or node_filesystem_files_reserved`,
 			expected: `node_filesystem_files{host="$host"} - node_filesystem_files_free{host="$host"} or node_filesystem_files_reserved`,
 		},
+		{
+			name:     "repeated label matchers stop propagation",
+			expr:     `a{x="prod",x!=".*"} + b{x!="dev"}`,
+			expected: `a{x!=".*",x="prod"} + b{x!="dev"}`,
+		},
+		{
+			name:     "not equal matchers with regexp characters",
+			expr:     `a{x!="a+b"} + b{x!="["}`,
+			expected: `a{x!~"a\\+b|\\["} + b{x!~"a\\+b|\\["}`,
+		},
 	}
 
 	optimizers := []Optimizer{PropagateMatchersOptimizer{}}
