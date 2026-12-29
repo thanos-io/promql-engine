@@ -194,6 +194,39 @@ func (q *querierCloseChecker) Close() error {
 	return q.Querier.Close()
 }
 
+func TestRelabelChainDuplicateLabels(t *testing.T) {
+	t.Parallel()
+	store := teststorage.LoadedStorage(t, `load 1m
+		f1{job="api"} 2 2 2
+		f2{job="api"} 4 4 4
+	`)
+	defer store.Close()
+
+	ng := engine.New(engine.Opts{Timeout: time.Minute, LogicalOptimizers: logicalplan.AllOptimizers})
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		expr string
+	}{
+		{name: "collides at the inner call", expr: `sum(label_replace(label_replace({__name__=~"f1|f2"}, "__name__", "", "__name__", ".*"), "x", "1", "job", ".*"))`},
+		{name: "collides at the outer call", expr: `sum(label_replace(label_replace({__name__=~"f1|f2"}, "x", "1", "job", ".*"), "__name__", "", "__name__", ".*"))`},
+		{name: "colliding input", expr: `sum(label_replace(label_replace(-{__name__=~"f1|f2"}, "x", "1", "job", ".*"), "y", "2", "x", ".*"))`},
+		{name: "mixed chain collides", expr: `sum(label_join(label_replace({__name__=~"f1|f2"}, "__name__", "", "__name__", ".*"), "x", "-", "job"))`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			instant, err := ng.NewInstantQuery(ctx, store, nil, tc.expr, time.Unix(60, 0))
+			testutil.Ok(t, err)
+			defer instant.Close()
+			testutil.Assert(t, errors.Is(instant.Exec(ctx).Err, extlabels.ErrDuplicateLabelSet))
+
+			rng, err := ng.NewRangeQuery(ctx, store, nil, tc.expr, time.Unix(0, 0), time.Unix(120, 0), time.Minute)
+			testutil.Ok(t, err)
+			defer rng.Close()
+			testutil.Assert(t, errors.Is(rng.Exec(ctx).Err, extlabels.ErrDuplicateLabelSet))
+		})
+	}
+}
+
 // TestQuerierClosedAfterQueryClosed tests that the querier is only closed
 // after the query is closed.
 func TestDuplicateLabels(t *testing.T) {
@@ -4369,7 +4402,7 @@ min without () (
 			    http_requests_total{pod="nginx-2", series="2"} 2+2.3x50
 			    http_requests_total{pod="nginx-4", series="3"} 5+2.4x50`,
 			queryTime: time.Unix(160, 0),
-			query:     `label_replace(http_requests_total, "foo", "$1", "series", "]]")`,
+			query:     `label_replace(http_requests_total, "foo", "$1", "series", "([")`,
 		},
 		{
 			name: "label_replace non-existing src label",
@@ -4379,6 +4412,65 @@ min without () (
 			    http_requests_total{pod="nginx-4", series="3"} 5+2.4x50`,
 			queryTime: time.Unix(160, 0),
 			query:     `label_replace(http_requests_total, "foo", "$1", "bar", ".*")`,
+		},
+		{
+			name: "nested label_replace reading an earlier destination",
+			load: `load 30s
+			    http_requests_total{pod="nginx-1", series="1"} 1+1.1x40
+			    http_requests_total{pod="nginx-2", series="2"} 2+2.3x50`,
+			queryTime: time.Unix(160, 0),
+			query: `
+label_replace(
+  label_replace(http_requests_total, "foo", "$1", "pod", "nginx-(.*)"),
+  "bar",
+  "p$1",
+  "foo",
+  "(.*)"
+)`,
+		},
+		{
+			name: "nested label_replace with an empty expansion",
+			load: `load 30s
+			    http_requests_total{pod="nginx-1", series="1"} 1+1.1x40
+			    http_requests_total{pod="nginx-2", series="2"} 2+2.3x50`,
+			queryTime: time.Unix(160, 0),
+			query: `
+label_replace(
+  label_replace(http_requests_total, "series", "", "pod", "(.*)"),
+  "bar",
+  "$1",
+  "series",
+  "(.*)"
+)`,
+		},
+		{
+			name: "nested label_replace where no rule matches",
+			load: `load 30s
+			    http_requests_total{pod="nginx-1", series="1"} 1+1.1x40
+			    http_requests_total{pod="nginx-2", series="2"} 2+2.3x50`,
+			queryTime: time.Unix(160, 0),
+			query: `
+label_replace(
+  label_replace(http_requests_total, "foo", "$1", "pod", "nomatch"),
+  "bar",
+  "$1",
+  "series",
+  "alsonomatch"
+)`,
+		},
+		{
+			name: "nested label_join with empty sources",
+			load: `load 30s
+			    http_requests_total{pod="nginx-1", series="1"} 1+1.1x40`,
+			queryTime: time.Unix(160, 0),
+			query: `
+label_join(
+  label_join(http_requests_total, "foo", "-", "absent", "alsoabsent"),
+  "bar",
+  "-",
+  "foo",
+  "pod"
+)`,
 		},
 		{
 			name: "topk",

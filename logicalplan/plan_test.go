@@ -120,6 +120,16 @@ func renderExprTree(expr Node) string {
 		return renderExprTree(t.Expr)
 	case *CheckDuplicateLabels:
 		return renderExprTree(t.Expr)
+	case *RelabelChain:
+		var b strings.Builder
+		b.WriteString("relabel_chain(")
+		b.WriteString(renderExprTree(t.Expr))
+		for _, rule := range t.Rules {
+			b.WriteString(", ")
+			b.WriteString(rule.render("_"))
+		}
+		b.WriteRune(')')
+		return b.String()
 	case *Subquery:
 		var b strings.Builder
 

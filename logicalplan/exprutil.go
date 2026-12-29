@@ -73,6 +73,8 @@ func IsConstantExpr(expr Node) bool {
 		return constArgs
 	case *Binary:
 		return IsConstantExpr(texpr.LHS) && IsConstantExpr(texpr.RHS)
+	case *RelabelChain:
+		return IsConstantExpr(texpr.Expr)
 	default:
 		return false
 	}

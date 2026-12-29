@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"math"
 
+	"github.com/efficientgo/core/errors"
 	"github.com/prometheus/prometheus/model/labels"
 )
 
@@ -208,6 +209,20 @@ func unmarshalNode(data []byte) (Node, error) {
 			return nil, err
 		}
 		return p, nil
+	case RelabelChainNode:
+		r := &RelabelChain{}
+		if err := json.Unmarshal(t.Data, r); err != nil {
+			return nil, err
+		}
+		if len(r.Rules) == 0 {
+			return nil, errors.New("relabel chain without rules")
+		}
+		var err error
+		r.Expr, err = unmarshalNode(t.Children[0])
+		if err != nil {
+			return nil, err
+		}
+		return r, nil
 	case UnaryNode:
 		u := &Unary{}
 		if err := json.Unmarshal(t.Data, u); err != nil {

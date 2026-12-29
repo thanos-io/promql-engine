@@ -29,6 +29,7 @@ const (
 	StepInvariantNode  = "step_invariant"
 	ParensNode         = "parens"
 	UnaryNode          = "unary"
+	RelabelChainNode   = "relabel_chain"
 
 	RemoteExecutionNode = "remote_exec"
 	RemoteMergeNode     = "remote_merge"
@@ -158,6 +159,36 @@ func (c *CheckDuplicateLabels) Children() []*Node            { return []*Node{&c
 func (c *CheckDuplicateLabels) String() string               { return c.Expr.String() }
 func (c *CheckDuplicateLabels) ReturnType() parser.ValueType { return c.Expr.ReturnType() }
 func (c *CheckDuplicateLabels) Type() NodeType               { return CheckDuplicateNode }
+
+// RelabelChain applies nested label_replace and label_join calls to Expr as one operator.
+type RelabelChain struct {
+	Expr Node `json:"-"`
+	// Rules in the order they apply, innermost call first.
+	Rules []RelabelRule
+}
+
+func (r *RelabelChain) Clone() Node {
+	clone := *r
+	clone.Expr = r.Expr.Clone()
+	clone.Rules = make([]RelabelRule, len(r.Rules))
+	for i, rule := range r.Rules {
+		clone.Rules[i] = RelabelRule{Func: rule.Func, Args: shallowCloneSlice(rule.Args)}
+	}
+	return &clone
+}
+
+func (r *RelabelChain) Children() []*Node { return []*Node{&r.Expr} }
+
+func (r *RelabelChain) String() string {
+	s := r.Expr.String()
+	for _, rule := range r.Rules {
+		s = rule.render(s)
+	}
+	return s
+}
+
+func (r *RelabelChain) ReturnType() parser.ValueType { return parser.ValueTypeVector }
+func (r *RelabelChain) Type() NodeType               { return RelabelChainNode }
 
 // StringLiteral is a logical node representing a literal string.
 type StringLiteral struct {
