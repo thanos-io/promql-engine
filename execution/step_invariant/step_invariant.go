@@ -65,7 +65,12 @@ func NewStepInvariantOperator(
 		u.cacheResult = false
 	}
 
-	return telemetry.NewOperator(telemetry.NewStepInvariantTelemetry(u, opts), u), nil
+	// A result that is not cached is passed through once, so its samples are not repeated per step.
+	repeats := opts.TotalSteps()
+	if !u.cacheResult {
+		repeats = 1
+	}
+	return telemetry.NewOperator(telemetry.NewStepInvariantTelemetry(u, opts, repeats), u), nil
 }
 
 func (u *stepInvariantOperator) Series(ctx context.Context) ([]labels.Labels, error) {
