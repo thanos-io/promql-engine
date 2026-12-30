@@ -117,13 +117,15 @@ func BenchmarkRangeQuery(b *testing.B) {
 	sixHourDataset := setupStorage(b, 1000, 3, 6*samplesPerHour)
 	defer sixHourDataset.Close()
 
-	/*
-		largeSixHourDataset := setupStorage(b, 10000, 10, 6*samplesPerHour)
+	// The large datasets are slow to build, so they are skipped with -short (make bench-fast).
+	var largeSixHourDataset, sevenDaysAndTwoHoursDataset *teststorage.TestStorage
+	if !testing.Short() {
+		largeSixHourDataset = setupStorage(b, 10000, 10, 6*samplesPerHour)
 		defer largeSixHourDataset.Close()
 
-		sevenDaysAndTwoHoursDataset := setupStorage(b, 1000, 3, (7*24+2)*samplesPerHour)
+		sevenDaysAndTwoHoursDataset = setupStorage(b, 1000, 3, (7*24+2)*samplesPerHour)
 		defer sevenDaysAndTwoHoursDataset.Close()
-	*/
+	}
 
 	start := time.Unix(0, 0)
 	end := start.Add(2 * time.Hour)
@@ -134,6 +136,7 @@ func BenchmarkRangeQuery(b *testing.B) {
 		query   string
 		step    time.Duration
 		storage *teststorage.TestStorage
+		slow    bool
 	}{
 		{
 			name:    "vector selector",
@@ -186,23 +189,24 @@ func BenchmarkRangeQuery(b *testing.B) {
 			query:   `sum_over_time(rate(http_requests_total[1m])[10m:1m])`,
 			storage: sixHourDataset,
 		},
-		/*
-			{
-				name:    "rate with large range selection",
-				query:   "rate(http_requests_total[7d])",
-				storage: sevenDaysAndTwoHoursDataset,
-			},
-			{
-				name:    "rate with large number of series, 1m range",
-				query:   "rate(http_requests_total[1m])",
-				storage: largeSixHourDataset,
-			},
-			{
-				name:    "rate with large number of series, 5m range",
-				query:   "rate(http_requests_total[5m])",
-				storage: largeSixHourDataset,
-			},
-		*/
+		{
+			name:    "rate with large range selection",
+			query:   `rate(http_requests_total[1w])`,
+			storage: sevenDaysAndTwoHoursDataset,
+			slow:    true,
+		},
+		{
+			name:    "rate with large number of series, 1m range",
+			query:   `rate(http_requests_total[1m])`,
+			storage: largeSixHourDataset,
+			slow:    true,
+		},
+		{
+			name:    "rate with large number of series, 5m range",
+			query:   `rate(http_requests_total[5m])`,
+			storage: largeSixHourDataset,
+			slow:    true,
+		},
 		{
 			name:    "sum rate",
 			query:   `sum(rate(http_requests_total[1m]))`,
@@ -436,6 +440,9 @@ func BenchmarkRangeQuery(b *testing.B) {
 			testStep = tc.step
 		}
 		b.Run(tc.name, func(b *testing.B) {
+			if tc.slow && testing.Short() {
+				b.Skip("skipping benchmark on a large dataset in short mode")
+			}
 			b.ReportAllocs()
 			b.Run("old_engine", func(b *testing.B) {
 
