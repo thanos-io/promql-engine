@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"slices"
 	"sync"
 
 	"github.com/thanos-io/promql-engine/execution/model"
@@ -27,6 +28,7 @@ type AnalyzeOutputNode struct {
 
 	once                sync.Once
 	totalSamples        int64
+	totalSeries         int64
 	peakSamples         int64
 	totalSamplesPerStep []int64
 }
@@ -43,6 +45,14 @@ func (a *AnalyzeOutputNode) TotalSamples() int64 {
 	return a.totalSamples
 }
 
+// TotalSeries returns the number of series touched by the selectors under this
+// node. Like Prometheus, it sums the series of every selector, so a series
+// read by two selectors counts twice.
+func (a *AnalyzeOutputNode) TotalSeries() int64 {
+	a.aggregateSamples()
+	return a.totalSeries
+}
+
 func (a *AnalyzeOutputNode) TotalSamplesPerStep() []int64 {
 	a.aggregateSamples()
 	return a.totalSamplesPerStep
@@ -57,13 +67,17 @@ func (a *AnalyzeOutputNode) aggregateSamples() {
 	a.once.Do(func() {
 		if nodeSamples := a.OperatorTelemetry.Samples(); nodeSamples != nil {
 			a.totalSamples += nodeSamples.TotalSamples
+			a.totalSeries += nodeSamples.TotalSeries
 			a.peakSamples += int64(nodeSamples.PeakSamples)
-			a.totalSamplesPerStep = nodeSamples.TotalSamplesPerStep
+			// Copy the steps of the operator, which this adds its children to:
+			// each call of Stats builds its own tree.
+			a.totalSamplesPerStep = slices.Clone(nodeSamples.TotalSamplesPerStep)
 		}
 
 		for _, child := range a.Children {
 			childPeak := child.PeakSamples()
 			a.peakSamples = max(a.peakSamples, childPeak)
+			a.totalSeries += child.TotalSeries()
 
 			switch a.OperatorTelemetry.LogicalNode().(type) {
 			case *logicalplan.Subquery:

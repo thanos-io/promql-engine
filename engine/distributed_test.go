@@ -7,11 +7,13 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/thanos-io/promql-engine/api"
 	"github.com/thanos-io/promql-engine/engine"
+	"github.com/thanos-io/promql-engine/internal/teststorage"
 
 	"github.com/efficientgo/core/errors"
 	"github.com/efficientgo/core/testutil"
@@ -449,4 +451,67 @@ func TestDistributedEngineWarnings(t *testing.T) {
 
 	res := q.Exec(context.Background())
 	testutil.Equals(t, 1, len(res.Warnings))
+}
+
+// TestDistributedTotalSeries checks that the series that remote engines touch
+// count in the distributed query's TotalSeries.
+func TestDistributedTotalSeries(t *testing.T) {
+	t.Parallel()
+
+	opts := engine.Opts{
+		MaxSamples:         math.MaxInt64,
+		Timeout:            1 * time.Minute,
+		EnableAnalysis:     true,
+		EnablePerStepStats: true,
+	}
+	st := teststorage.LoadedStorage(t, `load 30s
+	    m{p="1"} 1+1x10
+	    m{p="2"} 1+1x10
+	    m{p="3"} 1+1x10`)
+	defer st.Close()
+
+	remote := engine.NewRemoteEngine(opts, st, math.MinInt64, math.MaxInt64, nil)
+	endpoints := api.NewStaticEndpoints([]api.RemoteEngine{remote})
+	ctx := context.Background()
+	q, err := engine.NewDistributedEngine(opts).MakeRangeQuery(ctx, st, endpoints, nil, "sum(m)", time.Unix(0, 0), time.Unix(60, 0), 30*time.Second)
+	testutil.Ok(t, err)
+	defer q.Close()
+	testutil.Ok(t, q.Exec(ctx).Err)
+
+	// Reading the stats more than once, even concurrently, gives the same
+	// total.
+	var wg sync.WaitGroup
+	totals := make([]int64, 2)
+	for i := range totals {
+		wg.Go(func() { totals[i] = q.Stats().Samples.TotalSeries })
+	}
+	wg.Wait()
+	testutil.Equals(t, []int64{3, 3}, totals)
+	testutil.Equals(t, int64(3), q.Stats().Samples.TotalSeries)
+}
+
+// TestDistributedFailedRemoteQuery checks, under the race detector, that a
+// failed remote query does not read stats that its operators still change.
+func TestDistributedFailedRemoteQuery(t *testing.T) {
+	t.Parallel()
+
+	opts := engine.Opts{
+		MaxSamples:          math.MaxInt64,
+		Timeout:             1 * time.Minute,
+		EnableAnalysis:      true,
+		DecodingConcurrency: 1,
+	}
+	st := teststorage.LoadedStorage(t, `load 1s
+	    a 1x100
+	    b{p="1"} 2x100
+	    b{p="2"} 3x100`)
+	defer st.Close()
+
+	remote := engine.NewRemoteEngine(opts, st, math.MinInt64, math.MaxInt64, nil)
+	endpoints := api.NewStaticEndpoints([]api.RemoteEngine{remote})
+	ctx := context.Background()
+	q, err := engine.NewDistributedEngine(opts).MakeRangeQuery(ctx, st, endpoints, nil, "a + on() b", time.Unix(0, 0), time.Unix(100, 0), time.Second)
+	testutil.Ok(t, err)
+	defer q.Close()
+	testutil.NotOk(t, q.Exec(ctx).Err)
 }

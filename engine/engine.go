@@ -96,6 +96,12 @@ type Opts struct {
 	// and aggregations. Defaults to false.
 	EnableExperimentalFunctions bool
 
+	// EnableUnquotedUTF8Names prints metric and label names with Unicode letters
+	// and dots unquoted, like Prometheus' promql-unquoted-utf8-names feature.
+	// The parser accepts such unquoted names whether or not it is set.
+	// Defaults to false.
+	EnableUnquotedUTF8Names bool
+
 	// EnableXFunctions enables custom xRate, xIncrease and xDelta functions.
 	// This will default to false.
 	EnableXFunctions bool
@@ -181,6 +187,7 @@ func NewWithScanners(opts Opts, scanners engstorage.Scanners) *Engine {
 	parserOpts := parser.Options{
 		Functions:                   maps.Clone(parser.Functions),
 		EnableExperimentalFunctions: opts.EnableExperimentalFunctions,
+		EnableUnquotedUTF8Names:     opts.EnableUnquotedUTF8Names,
 	}
 	if opts.EnableXFunctions {
 		maps.Copy(parserOpts.Functions, parse.XFunctions)
@@ -746,6 +753,7 @@ func (q *compatibilityQuery) Stats() *stats.Statistics {
 	if analysis != nil {
 		samples.PeakSamples = int(analysis.PeakSamples())
 		samples.TotalSamples = analysis.TotalSamples()
+		samples.TotalSeries = analysis.TotalSeries()
 		samples.TotalSamplesPerStep = analysis.TotalSamplesPerStep()
 	}
 

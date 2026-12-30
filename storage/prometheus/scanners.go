@@ -178,13 +178,10 @@ func newHistogramStatsSelector(seriesSelector SeriesSelector) histogramStatsSele
 
 func (h histogramStatsSelector) GetSeries(ctx context.Context, shard, numShards int) ([]SignedSeries, error) {
 	series, err := h.SeriesSelector.GetSeries(ctx, shard, numShards)
-	if err != nil {
-		return nil, err
-	}
 	for i := range series {
 		series[i].Series = newHistogramStatsSeries(series[i].Series)
 	}
-	return series, nil
+	return series, err
 }
 
 type histogramStatsSeries struct {

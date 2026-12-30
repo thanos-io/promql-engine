@@ -914,7 +914,18 @@ func Quantile(q float64, points []float64) float64 {
 	upperIndex := math.Min(n-1, lowerIndex+1)
 
 	weight := rank - math.Floor(rank)
-	return points[int(lowerIndex)]*(1-weight) + points[int(upperIndex)]*weight
+	// An exact rank must return the sample itself: interpolating with weight 0
+	// turns an infinite neighbor into NaN (Inf*0). Matches Prometheus #19899.
+	if weight == 0 {
+		return points[int(lowerIndex)]
+	}
+	lower, upper := points[int(lowerIndex)], points[int(upperIndex)]
+	// Equal neighbors must return the sample itself: interpolating could
+	// round a subnormal value to a different one.
+	if math.Float64bits(lower) == math.Float64bits(upper) {
+		return lower
+	}
+	return lower*(1-weight) + upper*weight
 }
 
 // compensatedSum returns the sum of the elements of the slice calculated with greater

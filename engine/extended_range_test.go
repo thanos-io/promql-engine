@@ -27,6 +27,8 @@ import (
 	"github.com/efficientgo/core/testutil"
 	"github.com/google/go-cmp/cmp"
 	"github.com/prometheus/common/promslog"
+	"github.com/prometheus/prometheus/model/histogram"
+	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/promql"
 	"github.com/prometheus/prometheus/promql/parser"
 	"github.com/prometheus/prometheus/promql/promqltest"
@@ -991,6 +993,107 @@ func TestSmoothedSampleLimit(t *testing.T) {
 			want := exec(promql.NewEngine(prometheusEngineOpts(withLimit(1e6))))
 			testutil.Ok(t, want.Err)
 			testutil.WithGoCmp(comparer).Equals(t, want, got)
+		})
+	}
+}
+
+// TestExtendedRangeHistogramResetHints uses in-memory series, because the TSDB
+// recomputes the counter reset hints of the histograms it stores.
+func TestExtendedRangeHistogramResetHints(t *testing.T) {
+	t.Parallel()
+	point := func(ts int64, count float64, hint histogram.CounterResetHint) promql.HPoint {
+		return promql.HPoint{T: ts, H: &histogram.FloatHistogram{
+			Count:            count,
+			Sum:              count,
+			CounterResetHint: hint,
+			PositiveSpans:    []histogram.Span{{Length: 1}},
+			PositiveBuckets:  []float64{count},
+		}}
+	}
+	opts := engine.Opts{Timeout: time.Hour, MaxSamples: 1e10}
+	for name, points := range map[string][]promql.HPoint{
+		"decrease without a reset": {
+			point(0, 60, histogram.UnknownCounterReset),
+			point(60_000, 50, histogram.NotCounterReset),
+			point(120_000, 70, histogram.UnknownCounterReset),
+		},
+		"increase with a reset": {
+			point(0, 10, histogram.UnknownCounterReset),
+			point(60_000, 50, histogram.CounterReset),
+			point(120_000, 70, histogram.CounterReset),
+		},
+		"reset on the only sample": {
+			point(60_000, 50, histogram.CounterReset),
+		},
+		"decrease with unknown hints": {
+			point(0, 60, histogram.UnknownCounterReset),
+			point(60_000, 50, histogram.UnknownCounterReset),
+			point(120_000, 20, histogram.UnknownCounterReset),
+		},
+	} {
+		queryable := promstorage.QueryableFunc(func(_, _ int64) (promstorage.Querier, error) {
+			return &promstorage.MockQuerier{SelectMockFunction: func(bool, *promstorage.SelectHints, ...*labels.Matcher) promstorage.SeriesSet {
+				return newTestSeriesSet(promql.NewStorageSeries(promql.Series{
+					Metric:     labels.FromStrings(labels.MetricName, "a"),
+					Histograms: points,
+				}))
+			}}, nil
+		})
+		for _, query := range []string{
+			`increase(a[10s] smoothed)`,
+			`rate(a[90s] smoothed)`,
+			`increase(a[10s] anchored)`,
+			`rate(a[90s] anchored)`,
+		} {
+			t.Run(name+"/"+query, func(t *testing.T) {
+				ctx := context.Background()
+				exec := func(e promql.QueryEngine) *promql.Result {
+					q, err := e.NewRangeQuery(ctx, queryable, nil, query, time.Unix(0, 0), time.Unix(240, 0), 15*time.Second)
+					testutil.Ok(t, err)
+					// Closing the query releases the histograms of its result.
+					t.Cleanup(q.Close)
+					result := q.Exec(ctx)
+					testutil.Ok(t, result.Err)
+					return result
+				}
+				want, got := exec(promql.NewEngine(prometheusEngineOpts(opts))), exec(engine.New(opts))
+				assertSameAnnotationsAndHints(t, want, got)
+				testutil.WithGoCmp(comparer).Equals(t, want, got)
+			})
+		}
+	}
+}
+
+// TestRateRangeDivision compares exactly: dividing by the range in milliseconds
+// over 1000 instead of by its seconds is off by one bit for some ranges.
+func TestRateRangeDivision(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	opts := engine.Opts{Timeout: time.Hour, MaxSamples: 1e10}
+	storage := teststorage.LoadedStorage(t, `load 1118ms
+  f 1 1119
+  h {{schema:0 count:1 sum:1 buckets:[1]}} {{schema:0 count:1119 sum:1119 buckets:[1119]}}`)
+	defer storage.Close()
+
+	for _, query := range []string{
+		`rate(f[(1.1175)] anchored)`,
+		`rate(f[1118ms] smoothed)`,
+		`histogram_count(rate(h[(1.1175)] anchored))`,
+		`histogram_count(rate(h[1118ms] smoothed))`,
+		`rate(f[1239ms])`,
+		`histogram_count(rate(h[1239ms]))`,
+	} {
+		t.Run(query, func(t *testing.T) {
+			exec := func(e promql.QueryEngine) float64 {
+				q, err := e.NewInstantQuery(ctx, storage, nil, query, time.UnixMilli(1118))
+				testutil.Ok(t, err)
+				defer q.Close()
+				vector, err := q.Exec(ctx).Vector()
+				testutil.Ok(t, err)
+				testutil.Equals(t, 1, len(vector))
+				return vector[0].F
+			}
+			testutil.Equals(t, exec(promql.NewEngine(prometheusEngineOpts(opts))), exec(engine.New(opts)))
 		})
 	}
 }
