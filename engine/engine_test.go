@@ -310,6 +310,37 @@ func TestDuplicateLabels(t *testing.T) {
 	}
 }
 
+func TestCountValuesSeriesBatching(t *testing.T) {
+	t.Parallel()
+	store := teststorage.LoadedStorage(t, `load 30s
+		build_version{pod="a"} 1 1 2
+		build_version{pod="b"} 1 2 2
+		build_version{pod="c"} 2 2 2
+	`)
+	defer store.Close()
+
+	opts := engine.Opts{
+		Timeout:             time.Minute,
+		MaxSamples:          100000,
+		SelectorBatchSize:   1,
+		DecodingConcurrency: 1,
+	}
+	ctx := t.Context()
+	start := time.Unix(0, 0)
+	const expr = `count_values("version", build_version)`
+	actual, err := engine.New(opts).NewRangeQuery(ctx, store, nil, expr, start, start.Add(time.Minute), 30*time.Second)
+	testutil.Ok(t, err)
+	defer actual.Close()
+	expected, err := promql.NewEngine(prometheusEngineOpts(opts)).NewRangeQuery(ctx, store, nil, expr, start, start.Add(time.Minute), 30*time.Second)
+	testutil.Ok(t, err)
+	defer expected.Close()
+
+	want, got := expected.Exec(ctx), actual.Exec(ctx)
+	testutil.Ok(t, want.Err)
+	testutil.Ok(t, got.Err)
+	testutil.WithGoCmp(comparer).Equals(t, want, got, queryExplanation(actual))
+}
+
 func TestQuerierClosedAfterQueryClosed(t *testing.T) {
 	t.Parallel()
 	opts := engine.Opts{

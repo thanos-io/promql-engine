@@ -118,7 +118,7 @@ func (c *countValuesOperator) initSeriesOnce(ctx context.Context) error {
 	c.tempBuf = make([]model.StepVector, c.stepsBatch)
 
 	var (
-		inputIdToHashBucket = make(map[int]uint64)
+		inputIdToHashBucket = make([]uint64, len(nextSeries))
 		hashToBucketLabels  = make(map[uint64]labels.Labels)
 		hashToOutputId      = make(map[uint64]int)
 
@@ -141,6 +141,11 @@ func (c *countValuesOperator) initSeriesOnce(ctx context.Context) error {
 	counts := make([]map[int]int, 0)
 	series := make([]labels.Labels, 0)
 
+	type groupValue struct {
+		hash  uint64
+		value string
+	}
+	batchCounts := make(map[groupValue]int)
 	b := labels.NewBuilder(labels.EmptyLabels())
 	for {
 		select {
@@ -158,45 +163,47 @@ func (c *countValuesOperator) initSeriesOnce(ctx context.Context) error {
 		}
 		in := c.tempBuf[:n]
 		for i := range in {
-			ts = append(ts, in[i].T)
-			countPerHashbucket := make(map[uint64]map[string]int, len(inputIdToHashBucket))
+			// Series batches can overlap in time. Accumulate all samples for a
+			// timestamp into the same output step.
+			t := in[i].T
+			step := len(ts)
+			found := false
+			if step > 0 && t <= ts[step-1] {
+				step, found = slices.BinarySearch(ts, t)
+			}
+			if !found {
+				ts = slices.Insert(ts, step, t)
+				counts = slices.Insert(counts, step, make(map[int]int))
+			}
+
+			clear(batchCounts)
 			for j := range in[i].Samples {
 				hash := inputIdToHashBucket[int(in[i].SampleIDs[j])]
-				if _, ok := countPerHashbucket[hash]; !ok {
-					countPerHashbucket[hash] = make(map[string]int)
-				}
 				// Using string as the key to the map so that -0 and 0 are treated as separate values.
 				fStr := strconv.FormatFloat(in[i].Samples[j], 'f', -1, 64)
-				countPerHashbucket[hash][fStr]++
+				batchCounts[groupValue{hash, fStr}]++
 			}
 
 			for j := range in[i].Histograms {
 				hash := inputIdToHashBucket[int(in[i].HistogramIDs[j])]
-				if _, ok := countPerHashbucket[hash]; !ok {
-					countPerHashbucket[hash] = make(map[string]int)
-				}
 				// Using string as the key to the map so that -0 and 0 are treated as separate values.
 				fStr := in[i].Histograms[j].String()
-				countPerHashbucket[hash][fStr]++
+				batchCounts[groupValue{hash, fStr}]++
 			}
 
-			countsPerOutputId := make(map[int]int)
-			for hash, counts := range countPerHashbucket {
-				b.Reset(hashToBucketLabels[hash])
-				for f, count := range counts {
-					// TODO: Probably we should issue a warning if we override a label here
-					lbls := b.Set(c.param, f).Labels()
-					hash := lbls.Hash()
-					outputId, ok := hashToOutputId[hash]
-					if !ok {
-						series = append(series, lbls)
-						outputId = len(series) - 1
-						hashToOutputId[hash] = outputId
-					}
-					countsPerOutputId[outputId] += count
+			for key, count := range batchCounts {
+				b.Reset(hashToBucketLabels[key.hash])
+				// TODO: Probably we should issue a warning if we override a label here
+				lbls := b.Set(c.param, key.value).Labels()
+				hash := lbls.Hash()
+				outputId, ok := hashToOutputId[hash]
+				if !ok {
+					series = append(series, lbls)
+					outputId = len(series) - 1
+					hashToOutputId[hash] = outputId
 				}
+				counts[step][outputId] += count
 			}
-			counts = append(counts, countsPerOutputId)
 		}
 	}
 

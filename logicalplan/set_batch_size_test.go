@@ -39,6 +39,11 @@ func TestSetBatchSize(t *testing.T) {
 			expected: `quantile(0.9, http_requests_total)`,
 		},
 		{
+			name:     "count_values",
+			expr:     `count_values("version", build_version)`,
+			expected: `count_values("version", build_version[batch=10])`,
+		},
+		{
 			name:     "two-level aggregation",
 			expr:     `max by (pod) (sum by (pod) (http_requests_total))`,
 			expected: `max by (pod) (sum by (pod) (http_requests_total[batch=10]))`,
