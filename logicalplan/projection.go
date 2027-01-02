@@ -188,7 +188,7 @@ func getFunctionLabelRequirements(funcName string, args []Node, projection *Proj
 			Labels:  []string{},
 			Include: true,
 		}
-	case "histogram_quantile", "histogram_fraction":
+	case "histogram_quantile", "histogram_quantiles", "histogram_fraction":
 		// Unsafe to push projection down as these functions require the le label.
 		return nil
 	case "label_replace":
