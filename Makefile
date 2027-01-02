@@ -47,10 +47,8 @@ test-fast: ## Runs all Go unit tests without race detector.
 
 .PHONY: test-slicelabels
 test-slicelabels: ## Runs all Go unit tests with slicelabels flag.
-	@export GOCACHE=/tmp/cache
-	@echo ">> running unit tests with slicelabels flag (without cache)"
-	@rm -rf $(GOCACHE)
-	@go test -race --tags=slicelabels -timeout=10m $(GOMODULES);
+	@echo ">> running unit tests with slicelabels flag"
+	@go test -race -tags=slicelabels -count=1 -timeout=15m $(GOMODULES);
 
 .PHONY: fuzz
 fuzz: ## Runs selected fuzzing tests
@@ -59,6 +57,7 @@ fuzz: ## Runs selected fuzzing tests
 	@rm -rf $(GOCACHE)
 	@go test github.com/thanos-io/promql-engine/engine -run None -fuzz FuzzEnginePromQLSmithInstantQuery -fuzztime=90s -fuzzminimizetime 0x;
 	@go test github.com/thanos-io/promql-engine/engine -run None -fuzz FuzzNativeHistogramQuery -fuzztime=90s -fuzzminimizetime 0x;
+	@go test github.com/thanos-io/promql-engine/engine -run None -fuzz FuzzRelabelChain -fuzztime=60s -fuzzminimizetime 0x;
 	@go test github.com/thanos-io/promql-engine/logicalplan -run None -fuzz FuzzNodesMarshalJSON -fuzztime=30s -fuzzminimizetime 0x;
 
 .PHONY: deps

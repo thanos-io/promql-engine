@@ -120,6 +120,16 @@ func renderExprTree(expr Node) string {
 		return renderExprTree(t.Expr)
 	case *CheckDuplicateLabels:
 		return renderExprTree(t.Expr)
+	case *RelabelChain:
+		var b strings.Builder
+		b.WriteString("relabel_chain(")
+		b.WriteString(renderExprTree(t.Expr))
+		for _, rule := range t.Rules {
+			b.WriteString(", ")
+			b.WriteString(rule.render("_"))
+		}
+		b.WriteRune(')')
+		return b.String()
 	case *Subquery:
 		var b strings.Builder
 
@@ -385,6 +395,16 @@ func TestMatcherPropagation(t *testing.T) {
 			expr:     `node_filesystem_files{host="$host"} - node_filesystem_files_free or node_filesystem_files_reserved`,
 			expected: `node_filesystem_files{host="$host"} - node_filesystem_files_free{host="$host"} or node_filesystem_files_reserved`,
 		},
+		{
+			name:     "repeated label matchers stop propagation",
+			expr:     `a{x="prod",x!=".*"} + b{x!="dev"}`,
+			expected: `a{x!=".*",x="prod"} + b{x!="dev"}`,
+		},
+		{
+			name:     "not equal matchers with regexp characters",
+			expr:     `a{x!="a+b"} + b{x!="["}`,
+			expected: `a{x!~"a\\+b|\\["} + b{x!~"a\\+b|\\["}`,
+		},
 	}
 
 	optimizers := []Optimizer{PropagateMatchersOptimizer{}}
@@ -439,6 +459,16 @@ func TestTrimSorts(t *testing.T) {
 			name:     "sort in argument to timestamp function",
 			expr:     "timestamp(sort(X))",
 			expected: "timestamp(sort(X))",
+		},
+		{
+			name:     "sort in step invariant argument to timestamp function",
+			expr:     "timestamp(sort_desc(X @ 10))",
+			expected: "timestamp(sort_desc(X @ 10.000))",
+		},
+		{
+			name:     "sort in step invariant argument with offset to timestamp function",
+			expr:     "timestamp(sort(X @ 10 offset 1m))",
+			expected: "timestamp(sort(X @ 10.000 offset 1m))",
 		},
 	}
 	for _, tcase := range cases {

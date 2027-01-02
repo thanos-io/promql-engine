@@ -76,9 +76,18 @@ func (o *timestampOperator) Next(ctx context.Context, buf []model.StepVector) (i
 	}
 	for i := range n {
 		vector := &buf[i]
+		value := float64(vector.T) / 1000
 		for j := range vector.Samples {
-			vector.Samples[j] = float64(vector.T / 1000)
+			vector.Samples[j] = value
 		}
+		// timestamp() acts on histogram samples the same way as on floats:
+		// it returns a float sample with the step's timestamp.
+		hint := len(vector.Samples) + len(vector.HistogramIDs)
+		for _, id := range vector.HistogramIDs {
+			vector.AppendSampleWithSizeHint(id, value, hint)
+		}
+		vector.HistogramIDs = vector.HistogramIDs[:0]
+		vector.Histograms = vector.Histograms[:0]
 	}
 	return n, nil
 }

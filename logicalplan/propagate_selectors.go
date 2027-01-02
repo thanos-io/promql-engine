@@ -4,14 +4,15 @@
 package logicalplan
 
 import (
+	"regexp"
 	"slices"
 	"sort"
-	"strings"
 
 	"github.com/thanos-io/promql-engine/query"
 
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/promql/parser"
+	"github.com/prometheus/prometheus/schema"
 	"github.com/prometheus/prometheus/util/annotations"
 )
 
@@ -60,6 +61,17 @@ func propagateMatchers(binOp *Binary) {
 	}
 	rhSelector, ok := binOp.RHS.(*VectorSelector)
 	if !ok {
+		return
+	}
+	// Matchers are merged by label: a selector with several matchers on a
+	// label would lose all but one of them.
+	if hasRepeatedLabel(lhSelector.LabelMatchers) || hasRepeatedLabel(rhSelector.LabelMatchers) {
+		return
+	}
+	// timestamp() drops __type__ and __unit__ before the join, so matchers on
+	// them say nothing about the series of the other side.
+	if (lhSelector.SelectTimestamp || rhSelector.SelectTimestamp) &&
+		(matchesMetadataLabel(lhSelector.LabelMatchers) || matchesMetadataLabel(rhSelector.LabelMatchers)) {
 		return
 	}
 	// Only handle vector selectors with equal metric name matcher now.
@@ -158,6 +170,25 @@ func makeUnion(lhMatchers map[string]*labels.Matcher, rhMatchers map[string]*lab
 	return union, false
 }
 
+// hasRepeatedLabel reports whether several matchers apply to a label.
+func hasRepeatedLabel(matchers []*labels.Matcher) bool {
+	seen := make(map[string]struct{}, len(matchers))
+	for _, m := range matchers {
+		if _, ok := seen[m.Name]; ok {
+			return true
+		}
+		seen[m.Name] = struct{}{}
+	}
+	return false
+}
+
+// matchesMetadataLabel reports whether a matcher applies to __type__ or __unit__.
+func matchesMetadataLabel(matchers []*labels.Matcher) bool {
+	return slices.ContainsFunc(matchers, func(m *labels.Matcher) bool {
+		return m.Name != labels.MetricName && schema.IsMetadataLabel(m.Name)
+	})
+}
+
 func toMatcherMap(matchers []*labels.Matcher) map[string]*labels.Matcher {
 	lhMatchers := make(map[string]*labels.Matcher)
 	for _, m := range matchers {
@@ -194,6 +225,8 @@ func matcherEqual(a, b *labels.Matcher) bool {
 	return a.Name == b.Name && a.Type == b.Type && a.Value == b.Value
 }
 
+// mergeMatcher returns the matcher that matches the values both matchers
+// match, which replaces them on both sides, or stops if it cannot.
 func mergeMatcher(existingMatcher *labels.Matcher, newMatcher *labels.Matcher) (*labels.Matcher, bool) {
 	// Same matcher.
 	if matcherEqual(existingMatcher, newMatcher) {
@@ -201,23 +234,53 @@ func mergeMatcher(existingMatcher *labels.Matcher, newMatcher *labels.Matcher) (
 	}
 	// Different matchers.
 
-	// As long as one matcher matches empty value or nothing, it overrides any other matcher
-	// that matches value.
-	if matchesEmptyValue(existingMatcher) || matchesNothing(existingMatcher) {
+	// A matcher that matches nothing overrides any other matcher.
+	if matchesNothing(existingMatcher) {
 		return existingMatcher, false
 	}
-	if matchesEmptyValue(newMatcher) || matchesNothing(newMatcher) {
+	if matchesNothing(newMatcher) {
 		return newMatcher, false
 	}
-	if matchesAllValues(existingMatcher) || matchesEverything(existingMatcher) {
+	// A matcher that matches everything gives way to any other matcher.
+	if matchesEverything(existingMatcher) {
 		return newMatcher, false
 	}
-	if matchesAllValues(newMatcher) || matchesEverything(newMatcher) {
+	if matchesEverything(newMatcher) {
 		return existingMatcher, false
+	}
+	// A matcher that matches only the empty value, like {label=""}, overrides
+	// another matcher that matches the empty value too.
+	if matchesEmptyValue(existingMatcher) || matchesEmptyValue(newMatcher) {
+		emptyMatcher, otherMatcher := existingMatcher, newMatcher
+		if !matchesEmptyValue(emptyMatcher) {
+			emptyMatcher, otherMatcher = newMatcher, existingMatcher
+		}
+		if otherMatcher.Matches("") {
+			return emptyMatcher, false
+		}
+		return nil, true
+	}
+	// A matcher that matches all non-empty values, like {label!=""}, gives way
+	// to another matcher that does not match the empty value.
+	if matchesAllValues(existingMatcher) || matchesAllValues(newMatcher) {
+		otherMatcher := newMatcher
+		if !matchesAllValues(existingMatcher) {
+			otherMatcher = existingMatcher
+		}
+		if !otherMatcher.Matches("") {
+			return otherMatcher, false
+		}
+		return nil, true
 	}
 
 	if existingMatcher.Type == labels.MatchNotEqual && newMatcher.Type == labels.MatchNotEqual {
-		return labels.MustNewMatcher(labels.MatchNotRegexp, existingMatcher.Name, strings.Join([]string{existingMatcher.Value, newMatcher.Value}, "|")), false
+		value := regexp.QuoteMeta(existingMatcher.Value) + "|" + regexp.QuoteMeta(newMatcher.Value)
+		// The values may not make a valid regexp, such as invalid UTF-8.
+		m, err := labels.NewMatcher(labels.MatchNotRegexp, existingMatcher.Name, value)
+		if err != nil {
+			return nil, true
+		}
+		return m, false
 	}
 	// One equal matcher with another matcher type. Always use equal matcher to scope down.
 	if existingMatcher.Type == labels.MatchEqual || newMatcher.Type == labels.MatchEqual {

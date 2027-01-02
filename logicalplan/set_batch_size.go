@@ -48,6 +48,8 @@ func (m SelectorBatchSize) setBatchSize(node *Node, canBatch bool) {
 		if !isRangeVectorFunction(e) {
 			canBatch = false
 		}
+	case *RelabelChain:
+		canBatch = false
 	case *Subquery:
 		// Subqueries advance by timestamp and need complete input steps.
 		// An aggregation inside the subquery may enable batching below itself.

@@ -134,6 +134,13 @@ func (p ProjectionOptimizer) pushProjection(node *Node, projection *Projection) 
 			p.pushProjection(child, updatedProjection)
 		}
 
+	case *RelabelChain:
+		// Outermost rule first: its source may be an inner rule's destination.
+		for _, rule := range slices.Backward(n.Rules) {
+			projection = getFunctionLabelRequirements(rule.Func, rule.argNodes(), projection)
+		}
+		p.pushProjection(&n.Expr, projection)
+
 	default:
 		// For other node types, propagate to children
 		for _, child := range (*node).Children() {
@@ -181,8 +188,8 @@ func getFunctionLabelRequirements(funcName string, args []Node, projection *Proj
 			Labels:  []string{},
 			Include: true,
 		}
-	case "histogram_quantile", "histogram_quantiles":
-		// Unsafe to push projection down for histogram_quantile as it requires le label.
+	case "histogram_quantile", "histogram_quantiles", "histogram_fraction":
+		// Unsafe to push projection down as these functions require the le label.
 		return nil
 	case "label_replace":
 		dstArg := unwrapStepInvariantExpr(args[1])

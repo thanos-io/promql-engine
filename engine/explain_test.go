@@ -48,8 +48,9 @@ func TestQueryExplain(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		query    string
-		expected *engine.ExplainOutputNode
+		query      string
+		optimizers []logicalplan.Optimizer
+		expected   *engine.ExplainOutputNode
 	}{
 		{
 			query: `time()`,
@@ -86,10 +87,35 @@ func TestQueryExplain(t *testing.T) {
 				},
 			},
 		},
+		{
+			query:      `label_replace(label_replace(sum(foo), "a", "1", "foo", "(.*)"), "b", "1", "a", "(.*)")`,
+			optimizers: logicalplan.AllOptimizers,
+			expected: &engine.ExplainOutputNode{OperatorName: "[duplicateLabelCheck]", Children: []engine.ExplainOutputNode{
+				{
+					OperatorName: "[relabel] 2 rules", Children: []engine.ExplainOutputNode{
+						{
+							OperatorName: "[duplicateLabelCheck]", Children: []engine.ExplainOutputNode{
+								{
+									OperatorName: "[concurrent(buff=2)]", Children: []engine.ExplainOutputNode{
+										{
+											OperatorName: "[aggregate] sum by ([])", Children: []engine.ExplainOutputNode{
+												{OperatorName: "[coalesce]", Children: concurrencyOperators},
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			}},
+		},
 	} {
 		{
 			t.Run(tc.query, func(t *testing.T) {
-				ng := engine.New(opts)
+				caseOpts := opts
+				caseOpts.LogicalOptimizers = tc.optimizers
+				ng := engine.New(caseOpts)
 				ctx := context.Background()
 
 				var (

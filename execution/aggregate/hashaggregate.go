@@ -65,8 +65,8 @@ func NewHashAggregate(
 		by:          by,
 		labels:      labels,
 		aggregation: aggregation,
-		stepsBatch:  opts.StepsBatch,
-		params:      make([]float64, opts.StepsBatch),
+		stepsBatch:  opts.NumStepsPerBatch(),
+		params:      make([]float64, opts.NumStepsPerBatch()),
 	}
 
 	return telemetry.NewOperator(telemetry.NewTelemetry(a, opts), a), nil

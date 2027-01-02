@@ -107,7 +107,7 @@ func TestPromqlAcceptance(t *testing.T) {
 		skipTests: []string{
 			"testdata/name_label_dropping.test", // feature unsupported
 			"testdata/type_and_unit.test",       // feature unsupported
-			"testdata/extended_vectors.test",    // experimental anchored/smoothed modifiers unsupported
+			"testdata/extended_vectors.test",    // run by TestExtendedVectorsAcceptance without range vector results
 			"testdata/fill-modifier.test",       // experimental binary fill modifiers unsupported
 			"testdata/start_timestamps.test",    // experimental start-timestamp evaluation unsupported
 			"testdata/info.test",                // info() function unsupported
@@ -192,6 +192,39 @@ type querierCloseChecker struct {
 func (q *querierCloseChecker) Close() error {
 	*q.closed = true
 	return q.Querier.Close()
+}
+
+func TestRelabelChainDuplicateLabels(t *testing.T) {
+	t.Parallel()
+	store := teststorage.LoadedStorage(t, `load 1m
+		f1{job="api"} 2 2 2
+		f2{job="api"} 4 4 4
+	`)
+	defer store.Close()
+
+	ng := engine.New(engine.Opts{Timeout: time.Minute, LogicalOptimizers: logicalplan.AllOptimizers})
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		expr string
+	}{
+		{name: "collides at the inner call", expr: `sum(label_replace(label_replace({__name__=~"f1|f2"}, "__name__", "", "__name__", ".*"), "x", "1", "job", ".*"))`},
+		{name: "collides at the outer call", expr: `sum(label_replace(label_replace({__name__=~"f1|f2"}, "x", "1", "job", ".*"), "__name__", "", "__name__", ".*"))`},
+		{name: "colliding input", expr: `sum(label_replace(label_replace(-{__name__=~"f1|f2"}, "x", "1", "job", ".*"), "y", "2", "x", ".*"))`},
+		{name: "mixed chain collides", expr: `sum(label_join(label_replace({__name__=~"f1|f2"}, "__name__", "", "__name__", ".*"), "x", "-", "job"))`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			instant, err := ng.NewInstantQuery(ctx, store, nil, tc.expr, time.Unix(60, 0))
+			testutil.Ok(t, err)
+			defer instant.Close()
+			testutil.Assert(t, errors.Is(instant.Exec(ctx).Err, extlabels.ErrDuplicateLabelSet))
+
+			rng, err := ng.NewRangeQuery(ctx, store, nil, tc.expr, time.Unix(0, 0), time.Unix(120, 0), time.Minute)
+			testutil.Ok(t, err)
+			defer rng.Close()
+			testutil.Assert(t, errors.Is(rng.Exec(ctx).Err, extlabels.ErrDuplicateLabelSet))
+		})
+	}
 }
 
 // TestQuerierClosedAfterQueryClosed tests that the querier is only closed
@@ -397,6 +430,20 @@ timestamp(
 			    http_requests_total{pod="nginx-1", route="/"} 8.00+9.17x40
 			    http_requests_total{pod="nginx-2", route="/"} -12+103.00x40`,
 			query: `timestamp((http_requests_total))`,
+		},
+		{
+			name: "timestamp of sort with @ modifier and offset",
+			load: `load 30s
+			    http_requests_total{pod="nginx-1", route="/"} 1.00+1.00x15
+			    http_requests_total{pod="nginx-2", route="/"} 1+2.00x21`,
+			query: `timestamp(sort_desc(http_requests_total @ 300.000 offset 1m))`,
+		},
+		{
+			name: "timestamp of sort_by_label with @ start()",
+			load: `load 30s
+			    http_requests_total{pod="nginx-1", route="/"} 1.00+1.00x15
+			    http_requests_total{pod="nginx-2", route="/"} 1+2.00x21`,
+			query: `timestamp(sort_by_label(http_requests_total @ start(), "pod"))`,
 		},
 		{
 			name: "subqueries in binary expression",
@@ -1061,6 +1108,18 @@ or
 			    bar{method="del", path="/b"} 8+6.1x30
 			    bar{method="post", path="/c"} 1+2.1x40`,
 			query: `foo * ignoring (code, path) group_left (path) bar`,
+			start: time.Unix(0, 0),
+			end:   time.Unix(600, 0),
+		},
+		{
+			name: "bool comparison with group_left including __name__",
+			load: `load 30s
+			    foo{pod="a", code="500"} 1+1.1x30
+			    foo{pod="a", code="404"} 1+2.2x20
+			    foo{pod="b", code="500"} 4+3.4x60
+			    bar{pod="a"} 3+7.4x10
+			    bar{pod="b"} 8+6.1x30`,
+			query: `foo > bool on (pod) group_left (__name__) bar`,
 			start: time.Unix(0, 0),
 			end:   time.Unix(600, 0),
 		},
@@ -2547,6 +2606,27 @@ or
 			end:   time.Unix(120, 0),
 			step:  30 * time.Second,
 		},
+		{
+			name: "native histogram timestamp",
+			load: `load 2m
+			    http_request_duration_seconds{pod="nginx-1"} {{schema:0 count:3 sum:14.00 buckets:[1 2]}}+{{schema:0 count:4 buckets:[1 2 1]}}x20
+			    http_request_duration_seconds{pod="nginx-2"} 1x1 {{schema:0 count:2 sum:14.00 buckets:[2]}}+{{schema:0 count:6 buckets:[2 2 2]}}x10`,
+			query: `--timestamp(-{__name__="http_request_duration_seconds"} offset 8s)`,
+			start: time.UnixMilli(0),
+			end:   time.UnixMilli(300000),
+			step:  15 * time.Second,
+		},
+		{
+			name: "timestamp with sub-second steps",
+			load: `load 30s
+			    http_requests_total{pod="nginx-1"} 1+1x10
+			    http_request_duration_seconds{pod="nginx-2"} {{schema:0 count:3 sum:14.00 buckets:[1 2]}}x10`,
+			query:         `timestamp(-{__name__=~"http_request.*"})`,
+			expectSuccess: true,
+			start:         time.UnixMilli(60500),
+			end:           time.UnixMilli(120500),
+			step:          1500 * time.Millisecond,
+		},
 	}
 
 	disableOptimizerOpts := []bool{true, false}
@@ -3885,6 +3965,23 @@ count_values without () (
 )`,
 		},
 		{
+			name: "avg rounding affects equality",
+			load: `load 30s
+			    http_requests_total{pod="nginx-1"} 0.1
+			    http_requests_total{pod="nginx-2"} 0.1
+			    http_requests_total{pod="nginx-3"} 0.1`,
+			query:     `avg(http_requests_total) == bool 0.1`,
+			queryTime: time.Unix(0, 0),
+		},
+		{
+			name: "avg_over_time rounding affects equality",
+			load: `load 30s
+			    http_requests_total{pod="nginx-1"} 600+40x2
+			    http_requests_total{pod="nginx-2"} 8+2.8x2`,
+			query:     `avg(avg_over_time(http_requests_total[2m] @ 86.000) == http_requests_total)`,
+			queryTime: time.Unix(44, 0),
+		},
+		{
 			name: "sum evaluates to -0 fuzz",
 			load: `load 30s
 			    http_requests_total{pod="nginx-2", route="/"}  0`,
@@ -3958,6 +4055,54 @@ count_values without () (
 			    http_requests_total{pod="nginx-2"}  1+2.00x21`,
 			query:     `timestamp(http_requests_total @ end() offset -2m23s)`,
 			queryTime: time.Unix(300, 0),
+		},
+		{
+			name: "timestamp - sort with @ modifier",
+			load: `load 30s
+			    http_requests_total{pod="nginx-1", route="/"} 41+15.20x40
+			    http_requests_total{pod="nginx-2", route="/"}  1+21.71x40`,
+			query:     `timestamp(sort(http_requests_total @ 47.180))`,
+			queryTime: time.Unix(188, 0),
+		},
+		{
+			name: "timestamp - sort_desc with @ modifier, fuzzing failure",
+			load: `load 30s
+			    http_requests_total{pod="nginx-1", route="/"} 41+15.20x40
+			    http_requests_total{pod="nginx-2", route="/"}  1+21.71x40`,
+			query:     `floor(max by (pod) (timestamp(sort_desc({__name__="http_requests_total"} @ 47.180))))`,
+			queryTime: time.Unix(188, 0),
+		},
+		{
+			name: "timestamp - sort_by_label with @ modifier and offset",
+			load: `load 30s
+			    http_requests_total{pod="nginx-1", route="/"} 41+15.20x40
+			    http_requests_total{pod="nginx-2", route="/"}  1+21.71x40`,
+			query:     `timestamp(sort_by_label(http_requests_total @ 47.180 offset 10s, "pod"))`,
+			queryTime: time.Unix(188, 0),
+		},
+		{
+			name: "timestamp - sort_by_label_desc with @ end()",
+			load: `load 30s
+			    http_requests_total{pod="nginx-1", route="/"} 41+15.20x40
+			    http_requests_total{pod="nginx-2", route="/"}  1+21.71x40`,
+			query:     `timestamp(sort_by_label_desc(http_requests_total @ end(), "pod"))`,
+			queryTime: time.Unix(188, 0),
+		},
+		{
+			name: "timestamp - sort with offset",
+			load: `load 30s
+			    http_requests_total{pod="nginx-1", route="/"} 41+15.20x40
+			    http_requests_total{pod="nginx-2", route="/"}  1+21.71x40`,
+			query:     `timestamp(sort(http_requests_total offset 1m))`,
+			queryTime: time.Unix(188, 0),
+		},
+		{
+			name: "timestamp - label_replace with @ modifier",
+			load: `load 30s
+			    http_requests_total{pod="nginx-1", route="/"} 41+15.20x40
+			    http_requests_total{pod="nginx-2", route="/"}  1+21.71x40`,
+			query:     `timestamp(label_replace(http_requests_total @ 47.180, "new", "$1", "pod", "(.*)"))`,
+			queryTime: time.Unix(188, 0),
 		},
 		{
 			name: "fuzz - min with NaN",
@@ -4312,7 +4457,7 @@ min without () (
 			    http_requests_total{pod="nginx-2", series="2"} 2+2.3x50
 			    http_requests_total{pod="nginx-4", series="3"} 5+2.4x50`,
 			queryTime: time.Unix(160, 0),
-			query:     `label_replace(http_requests_total, "foo", "$1", "series", "]]")`,
+			query:     `label_replace(http_requests_total, "foo", "$1", "series", "([")`,
 		},
 		{
 			name: "label_replace non-existing src label",
@@ -4322,6 +4467,65 @@ min without () (
 			    http_requests_total{pod="nginx-4", series="3"} 5+2.4x50`,
 			queryTime: time.Unix(160, 0),
 			query:     `label_replace(http_requests_total, "foo", "$1", "bar", ".*")`,
+		},
+		{
+			name: "nested label_replace reading an earlier destination",
+			load: `load 30s
+			    http_requests_total{pod="nginx-1", series="1"} 1+1.1x40
+			    http_requests_total{pod="nginx-2", series="2"} 2+2.3x50`,
+			queryTime: time.Unix(160, 0),
+			query: `
+label_replace(
+  label_replace(http_requests_total, "foo", "$1", "pod", "nginx-(.*)"),
+  "bar",
+  "p$1",
+  "foo",
+  "(.*)"
+)`,
+		},
+		{
+			name: "nested label_replace with an empty expansion",
+			load: `load 30s
+			    http_requests_total{pod="nginx-1", series="1"} 1+1.1x40
+			    http_requests_total{pod="nginx-2", series="2"} 2+2.3x50`,
+			queryTime: time.Unix(160, 0),
+			query: `
+label_replace(
+  label_replace(http_requests_total, "series", "", "pod", "(.*)"),
+  "bar",
+  "$1",
+  "series",
+  "(.*)"
+)`,
+		},
+		{
+			name: "nested label_replace where no rule matches",
+			load: `load 30s
+			    http_requests_total{pod="nginx-1", series="1"} 1+1.1x40
+			    http_requests_total{pod="nginx-2", series="2"} 2+2.3x50`,
+			queryTime: time.Unix(160, 0),
+			query: `
+label_replace(
+  label_replace(http_requests_total, "foo", "$1", "pod", "nomatch"),
+  "bar",
+  "$1",
+  "series",
+  "alsonomatch"
+)`,
+		},
+		{
+			name: "nested label_join with empty sources",
+			load: `load 30s
+			    http_requests_total{pod="nginx-1", series="1"} 1+1.1x40`,
+			queryTime: time.Unix(160, 0),
+			query: `
+label_join(
+  label_join(http_requests_total, "foo", "-", "absent", "alsoabsent"),
+  "bar",
+  "-",
+  "foo",
+  "pod"
+)`,
 		},
 		{
 			name: "topk",
@@ -6569,6 +6773,10 @@ histogram_sum(
 		{
 			name:  "histogram_quantiles(histogram_sum)",
 			query: `histogram_quantiles(histogram_sum(native_histogram_series), "quantile", 0.5, 0.9)`,
+		},
+		{
+			name:  "timestamp()",
+			query: `timestamp(-native_histogram_series)`,
 		},
 		{
 			// Test strange query with a mix of histogram functions.

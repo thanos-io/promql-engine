@@ -18,7 +18,7 @@ import (
 
 var (
 	NoOptimizers  = []Optimizer{}
-	AllOptimizers = append(DefaultOptimizers, PropagateMatchersOptimizer{})
+	AllOptimizers = append(DefaultOptimizers, PropagateMatchersOptimizer{}, RelabelChainOptimizer{})
 )
 
 var DefaultOptimizers = []Optimizer{
@@ -120,6 +120,16 @@ func getTimeRangesForSelector(qOpts *query.Options, n *parser.VectorSelector, pa
 		start -= qOpts.LookbackDelta.Milliseconds()
 	} else {
 		start -= evalRange.Milliseconds()
+		// Anchored and smoothed range selectors also read the lookback delta
+		// before the range for the sample at its start.
+		if n.Anchored || n.Smoothed {
+			start -= qOpts.LookbackDelta.Milliseconds()
+		}
+	}
+	// Smoothed selectors interpolate with the first sample after the
+	// evaluation time, within the lookback delta.
+	if n.Smoothed {
+		end += qOpts.LookbackDelta.Milliseconds()
 	}
 
 	start -= n.OriginalOffset.Milliseconds()
@@ -143,6 +153,8 @@ func extractFuncFromPath(p []*Node) string {
 		return n.Op.String()
 	case *FunctionCall:
 		return n.Func.Name
+	case *RelabelChain:
+		return n.Rules[0].Func
 	case *Binary:
 		// If we hit a binary expression we terminate since we only care about functions
 		// or aggregations over a single metric.
@@ -191,6 +203,13 @@ func MinMaxTime(root Node, qOpts *query.Options) (int64, int64) {
 
 func (p *plan) Optimize(optimizers []Optimizer) (Plan, annotations.Annotations) {
 	annos := annotations.New()
+	// A query that uses the anchored or smoothed modifier with an unsupported
+	// function fails during evaluation, as in Prometheus. Skip the optimizers
+	// so that none of them, such as the distributed optimizer, prunes the
+	// selector whose operator returns that error.
+	if ValidateRangeModifiers(p.expr) != nil {
+		optimizers = nil
+	}
 	for _, o := range optimizers {
 		var a annotations.Annotations
 		p.expr, a = o.Optimize(p.expr, p.opts)
@@ -343,7 +362,9 @@ func trimSorts(expr Node) Node {
 			return true
 		}
 		e, pok := (*parent).(*FunctionCall)
-		f, cok := (*current).(*FunctionCall)
+		// The preprocessing wraps the argument in a step invariant expression if it is step
+		// invariant, as in "timestamp(sort(X @ 10))".
+		f, cok := unwrapStepInvariantExpr(*current).(*FunctionCall)
 
 		if pok && cok {
 			if e.Func.Name == "timestamp" && strings.HasPrefix(f.Func.Name, "sort") {
@@ -445,7 +466,7 @@ func insertDuplicateLabelChecks(expr Node) Node {
 		switch t := (*node).(type) {
 		case *CheckDuplicateLabels:
 			return
-		case *Aggregation, *Unary, *Binary, *FunctionCall:
+		case *Aggregation, *Unary, *Binary, *FunctionCall, *RelabelChain:
 			*node = &CheckDuplicateLabels{Expr: t}
 		case *VectorSelector:
 			if t.SelectTimestamp {
